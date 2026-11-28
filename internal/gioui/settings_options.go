@@ -192,10 +192,10 @@ func (f settingsFrame) desktop(gtx layout.Context) {
 		actionsLeft = p(16)
 		buttonTop = p(86)
 	}
-	title, desc := f.tr("编辑桌面布局", "Edit desktop layout"), f.tr("拖动组件标题栏即可移动位置，拖动右下角可缩放尺寸，双击标题栏可卷起面板。", "Drag title bars to move widgets, drag bottom-right corner to resize, or double-click title bars to roll up.")
+	title, desc := f.tr("编辑桌面布局", "Edit desktop layout"), f.tr("开启后在桌面显示配色网格并启用实时吸附；拖动标题栏可移动，拖动右下角可缩放。", "Show a themed alignment grid with live snapping. Drag title bars to move or bottom-right corners to resize.")
 	if f.model.Editing {
 		title = f.tr("完成布局编辑", "Finish editing")
-		desc = f.tr("正在编辑布局，所有桌面组件均可拖动调整位置。", "Layout editing is active. Drag any desktop widget by its title bar.")
+		desc = f.tr("网格吸附已启用，拖动或缩放组件会自动对齐网格与相邻面板（按住 Alt 自由微调，Esc 退出）。", "Grid snapping is active. Drag or resize widgets to snap to the grid and neighbors (hold Alt for free placement, Esc to finish).")
 	}
 	f.label(gtx, image.Rect(p(18), p(12), labelRight, p(42)), f.heading("桌面布局", "Desktop layout"), 16, font.SemiBold, f.p.Text, layout.W)
 	f.paragraph(gtx, image.Rect(p(18), p(44), labelRight, p(88)), desc, f.p.Secondary, 2)

@@ -69,6 +69,7 @@ type widgetWindow struct {
 	wheelRemainder     int
 	zoomWheelRemainder int
 	dragging           bool
+	dragMoved          bool
 	resizing           bool
 	sliderDragging     bool
 	sliderControl      string
@@ -174,15 +175,7 @@ func (u *UI) syncWidgets() {
 			u.desktopNeedsPlacement = true
 		}
 	}
-	hasWidgets := len(u.widgets) > 0
-	if hasWidgets != u.desktopTimer {
-		if hasWidgets {
-			setTimer.Call(u.host, mainTimer, 250, 0)
-		} else {
-			killTimer.Call(u.host, mainTimer)
-		}
-		u.desktopTimer = hasWidgets
-	}
+	u.syncDesktopTimer()
 	if u.desktopNeedsPlacement {
 		u.repositionWidgets()
 		u.desktopNeedsPlacement = false
@@ -196,7 +189,25 @@ func (u *UI) syncWidgets() {
 	u.updateDesktop()
 }
 
+func (u *UI) syncDesktopTimer() {
+	if u.host == 0 {
+		return
+	}
+	needTimer := len(u.widgets) > 0 || u.editing
+	if needTimer != u.desktopTimer {
+		if needTimer {
+			setTimer.Call(u.host, mainTimer, 250, 0)
+		} else {
+			killTimer.Call(u.host, mainTimer)
+		}
+		u.desktopTimer = needTimer
+	}
+}
+
 func (u *UI) destroyWidget(w *widgetWindow) {
+	if w.dragging || w.resizing {
+		u.clearEditGridPreview()
+	}
 	if u.itemDrag != nil && (u.itemDrag.source == w || u.itemDrag.targetWidget == w) {
 		u.endItemDrag()
 	}
@@ -224,6 +235,9 @@ func (u *UI) rebuildWidgets() {
 	}
 	u.shell, u.desktopHost = 0, 0
 	u.desktopZDirty = true
+	if u.editing {
+		u.syncEditGrid()
+	}
 	u.syncWidgets()
 }
 
@@ -287,6 +301,20 @@ func clampWidget(r, work rect) rect {
 	return rect{x, y, x + width, y + height}
 }
 
+func adjustWidgetBounds(bounds, card, target rect) rect {
+	return rect{
+		bounds.Left + target.Left - card.Left,
+		bounds.Top + target.Top - card.Top,
+		bounds.Right + target.Right - card.Right,
+		bounds.Bottom + target.Bottom - card.Bottom,
+	}
+}
+
+func clampWidgetCard(bounds, work rect, dpi int32, colors gioui.WidgetColors) rect {
+	card := widgetCardRect(bounds, dpi, colors)
+	return adjustWidgetBounds(bounds, card, clampWidget(card, work))
+}
+
 func (u *UI) repositionWidgets() {
 	if len(u.widgets) == 0 {
 		return
@@ -330,12 +358,16 @@ func (u *UI) repositionWidgets() {
 				leftWidth = max(leftWidth, width)
 			}
 		}
-		target := clampWidget(rect{x, y, x + width, y + height}, work)
+		target := clampWidgetCard(rect{x, y, x + width, y + height}, work, m.dpi, u.widgetColorsForWidget(w))
 		if windowRect(w.hwnd) != target {
 			move(w.hwnd, target)
 		}
 		u.buildWidgetHits(w)
 		u.presentWidget(w)
+		if !w.layeredOK {
+			// GDI paints the whole window, including any space reserved for shadows.
+			setWidgetBounds(w.hwnd, target, clampWidget(target, work))
+		}
 	}
 }
 
@@ -346,6 +378,12 @@ func (u *UI) setEditing(enabled bool) {
 			u.cancelWidgetInput(w)
 		}
 		u.presentWidget(w)
+	}
+	u.syncEditGrid()
+	u.syncDesktopTimer()
+	if enabled {
+		u.desktopZDirty = true
+		u.updateDesktop()
 	}
 	u.refreshSettings()
 }
@@ -385,7 +423,7 @@ func desktopIconsHost(shell uintptr) uintptr {
 }
 
 func (u *UI) updateDesktop() {
-	if len(u.widgets) == 0 {
+	if len(u.widgets) == 0 && !u.editing {
 		return
 	}
 	if u.desktopMarker == 0 {
@@ -420,6 +458,20 @@ func (u *UI) updateDesktop() {
 			needsOrder = true
 		}
 	}
+	for _, ov := range u.editGrid.overlays {
+		if ov.hwnd == 0 {
+			continue
+		}
+		style, _, _ := getWindowLong.Call(ov.hwnd, gwlStyle)
+		if style&wsVisible == 0 || style&wsMinimized != 0 {
+			showWindow.Call(ov.hwnd, swShowNoActivate)
+			ov.visible = true
+			needsOrder = true
+		}
+		if isTopmost(ov.hwnd) != shown {
+			needsOrder = true
+		}
+	}
 	if shown || needsOrder {
 		orderAfter, inOrder := u.widgetTopmostOrder(host)
 		if needsOrder || !inOrder {
@@ -448,31 +500,67 @@ func isTopmost(hwnd uintptr) bool {
 
 func (u *UI) widgetTopmostOrder(host uintptr) (orderAfter uintptr, inOrder bool) {
 	// Find the lowest foreign topmost window above the desktop. On Show Desktop
-	// all widgets belong below this anchor, with pinned widgets above unpinned ones.
+	// the edit grid sits lowest above the desktop, followed by unpinned widgets
+	// and pinned widgets, all below this anchor.
 	widgetsAbove := 0
-	sawPinned, pinsAboveOthers := false, true
+	gridsAbove := 0
+	expectedGrids := 0
+	if u.editing {
+		for _, ov := range u.editGrid.overlays {
+			if ov.hwnd != 0 {
+				expectedGrids++
+			}
+		}
+	}
+	sawWidget, sawPinned, orderOK := false, false, true
 	for h, n := host, 0; h != 0 && n < 8192; n++ {
 		h, _, _ = getWindow.Call(h, getPrevious)
 		if h == 0 {
 			break
 		}
-		if w := u.widgetByWindow[h]; w != nil {
+		if u.isEditGridWindow(h) {
+			gridsAbove++
+			if sawWidget {
+				orderOK = false
+			}
+		} else if w := u.widgetByWindow[h]; w != nil {
 			widgetsAbove++
+			sawWidget = true
 			if w.model.Layout.AlwaysOnTop {
 				sawPinned = true
 			} else if sawPinned {
-				pinsAboveOthers = false
+				orderOK = false
 			}
 		} else if isTopmost(h) {
-			return h, pinsAboveOthers && widgetsAbove == len(u.widgets)
+			return h, orderOK && widgetsAbove == len(u.widgets) && gridsAbove == expectedGrids
 		}
 	}
-	return hwndTopmost, pinsAboveOthers && widgetsAbove == len(u.widgets)
+	return hwndTopmost, orderOK && widgetsAbove == len(u.widgets) && gridsAbove == expectedGrids
 }
 
 func (u *UI) applyDesktopOrder(orderAfter uintptr) bool {
 	u.adjustingDesktopZ = true
 	applied := true
+	placeGrid := func(after uintptr) {
+		for _, ov := range u.editGrid.overlays {
+			if ov.hwnd == 0 {
+				continue
+			}
+			if after != hwndBottom && after != hwndTopmost && !isTopmost(ov.hwnd) {
+				setWindowPos.Call(ov.hwnd, hwndTopmost, 0, 0, 0, 0, zFlags)
+			}
+			if ok, _, _ := setWindowPos.Call(ov.hwnd, after, 0, 0, 0, 0, zFlags); ok == 0 {
+				applied = false
+			}
+		}
+	}
+
+	// On Show Desktop, inserting after the same anchor places later groups highest:
+	// grid first (lowest), then unpinned widgets, then pinned widgets.
+	if u.desktopShown {
+		placeGrid(orderAfter)
+	}
+
 	// Inserting after the same anchor places the last group highest.
 	for _, pinned := range [...]bool{false, true} {
 		after := orderAfter
@@ -494,16 +582,27 @@ func (u *UI) applyDesktopOrder(orderAfter uintptr) bool {
 			}
 		}
 	}
+
+	// On normal desktop, sending the edit grid to HWND_BOTTOM after unpinned
+	// widgets keeps it strictly beneath all widgets and above the wallpaper.
+	if !u.desktopShown {
+		placeGrid(hwndBottom)
+	}
+
 	u.adjustingDesktopZ = false
 	return applied
 }
 
-func isResizeGrip(w *widgetWindow, p point) bool {
-	if w.collapsed || w.locked {
+func (u *UI) isResizeGrip(w *widgetWindow, p point) bool {
+	if w.collapsed || (w.locked && !u.editing) {
 		return false
 	}
 	r := clientRect(w.hwnd)
-	grip := scale(16, dpiForWindow(w.hwnd))
+	dpi := dpiForWindow(w.hwnd)
+	if u.editing {
+		r = widgetCardRect(r, dpi, w.cardColors())
+	}
+	grip := scale(16, dpi)
 	return p.X >= r.Right-grip && p.Y >= r.Bottom-grip
 }
 
@@ -577,10 +676,17 @@ func (u *UI) widgetProcedure(w *widgetWindow, msg, wParam, lParam uintptr) (uint
 	case wmSetCursor:
 		p := cursorPosition()
 		screenToClient.Call(w.hwnd, uintptr(unsafe.Pointer(&p)))
-		if isResizeGrip(w, p) {
+		if u.isResizeGrip(w, p) {
 			c, _, _ := loadCursor.Call(0, 32642) // IDC_SIZENWSE
 			setCursor.Call(c)
 			return 1, true
+		}
+		if u.editing && unscale(p.Y, dpiForWindow(w.hwnd)) < widgetTitleHeight {
+			if _, idx := hitAt(w, p); idx < 0 {
+				c, _, _ := loadCursor.Call(0, 32646) // IDC_SIZEALL
+				setCursor.Call(c)
+				return 1, true
+			}
 		}
 		return 0, false
 	case wmClose:
@@ -817,8 +923,9 @@ func (u *UI) widgetMouseDown(w *widgetWindow, p point) {
 
 	dpi := dpiForWindow(w.hwnd)
 	h, i := hitAt(w, p)
-	w.resizing = isResizeGrip(w, p)
+	w.resizing = u.isResizeGrip(w, p)
 	w.dragging = !w.resizing && i < 0 && unscale(p.Y, dpi) < widgetTitleHeight && (u.editing || !w.locked)
+	w.dragMoved = false
 	if w.resizing || w.dragging {
 		w.dragStart = windowRect(w.hwnd)
 		// Widgets are borderless. Anchor the gesture to the actual button-down event.
@@ -827,7 +934,11 @@ func (u *UI) widgetMouseDown(w *widgetWindow, p point) {
 		w.snapNeighbors = w.snapNeighbors[:0]
 		for _, other := range u.widgets {
 			if other != w && other.hwnd != 0 {
-				w.snapNeighbors = append(w.snapNeighbors, windowRect(other.hwnd))
+				peer := windowRect(other.hwnd)
+				if u.editing {
+					peer = widgetCardRect(peer, dpiForWindow(other.hwnd), other.cardColors())
+				}
+				w.snapNeighbors = append(w.snapNeighbors, peer)
 			}
 		}
 		setCapture.Call(w.hwnd)
@@ -1013,9 +1124,89 @@ func (w *widgetWindow) trackMouseLeave() {
 	w.trackingLeave = ok != 0
 }
 
+func (u *UI) snapWidgetCard(w *widgetWindow, bounds rect, resizing bool) widgetSnapResult {
+	m := u.dragMonitorAt(point{(bounds.Left + bounds.Right) / 2, (bounds.Top + bounds.Bottom) / 2})
+	card := widgetCardRect(bounds, m.dpi, w.cardColors())
+	snapped := snapWidgetEditRect(m.info.Work, w.snapNeighbors, card, m.dpi, resizing)
+	snapped.rect = adjustWidgetBounds(bounds, card, snapped.rect)
+	return snapped
+}
+
+func (u *UI) widgetEditDragResult(w *widgetWindow, cursor point, snapEnabled bool) widgetSnapResult {
+	if cursor == w.mouseStart {
+		return widgetSnapResult{rect: w.dragStart}
+	}
+	dpi := u.dragMonitorAt(cursor).dpi
+	if dpi <= 0 {
+		dpi = w.dragDPI
+	}
+	if !w.dragMoved {
+		deadzone := scale(widgetDragDeadzoneDip, dpi)
+		if abs32(cursor.X-w.mouseStart.X) < deadzone && abs32(cursor.Y-w.mouseStart.Y) < deadzone {
+			return widgetSnapResult{rect: w.dragStart}
+		}
+		w.dragMoved = true
+	}
+	r := w.dragBounds(cursor, dpi)
+	if !snapEnabled {
+		return widgetSnapResult{rect: r}
+	}
+	return u.snapWidgetCard(w, r, false)
+}
+
+func (u *UI) widgetEditResizeResult(w *widgetWindow, cursor point, snapEnabled bool) widgetSnapResult {
+	if cursor == w.mouseStart {
+		return widgetSnapResult{rect: w.dragStart}
+	}
+	dx, dy := cursor.X-w.mouseStart.X, cursor.Y-w.mouseStart.Y
+	dpi := w.dragDPI
+	if dpi <= 0 {
+		dpi = 96
+	}
+	minW, maxW := scale(220, dpi), scale(780, dpi)
+	minH, maxH := scale(150, dpi), scale(760, dpi)
+	newW := max(minW, min(maxW, w.dragStart.width()+dx))
+	newH := max(minH, min(maxH, w.dragStart.height()+dy))
+	raw := rect{w.dragStart.Left, w.dragStart.Top, w.dragStart.Left + newW, w.dragStart.Top + newH}
+	if !snapEnabled {
+		return widgetSnapResult{rect: raw}
+	}
+	snapped := u.snapWidgetCard(w, raw, true)
+	clampedRight := max(snapped.rect.Left+minW, min(snapped.rect.Left+maxW, snapped.rect.Right))
+	clampedBottom := max(snapped.rect.Top+minH, min(snapped.rect.Top+maxH, snapped.rect.Bottom))
+	if clampedRight != snapped.rect.Right || clampedBottom != snapped.rect.Bottom {
+		filtered := snapped.guides[:0]
+		for _, g := range snapped.guides {
+			if g.vertical && clampedRight != snapped.rect.Right {
+				continue
+			}
+			if !g.vertical && clampedBottom != snapped.rect.Bottom {
+				continue
+			}
+			filtered = append(filtered, g)
+		}
+		snapped.guides = filtered
+		if clampedRight != snapped.rect.Right {
+			snapped.snappedX = false
+		}
+		if clampedBottom != snapped.rect.Bottom {
+			snapped.snappedY = false
+		}
+		snapped.rect.Right = clampedRight
+		snapped.rect.Bottom = clampedBottom
+	}
+	return snapped
+}
+
 func (u *UI) widgetMouseMove(w *widgetWindow, p point) {
 	if w.resizing {
 		desktop := cursorPosition()
+		if u.editing {
+			snapped := u.widgetEditResizeResult(w, desktop, widgetSnapEnabled())
+			setWidgetBounds(w.hwnd, windowRect(w.hwnd), snapped.rect)
+			u.setEditGridPreview(snapped.guides)
+			return
+		}
 		dx, dy := desktop.X-w.mouseStart.X, desktop.Y-w.mouseStart.Y
 		dpi := w.dragDPI
 		minW, maxW := scale(220, dpi), scale(780, dpi)
@@ -1033,9 +1224,17 @@ func (u *UI) widgetMouseMove(w *widgetWindow, p point) {
 	}
 	if w.dragging {
 		cur := windowRect(w.hwnd)
-		target := u.widgetDragTarget(w, cursorPosition(), false)
-		setWidgetBounds(w.hwnd, cur, target)
-		if target != cur && u.needsSpatialBackdrop() && time.Since(w.lastDragPresent) >= 16*time.Millisecond {
+		var snapped widgetSnapResult
+		if u.editing {
+			snapped = u.widgetEditDragResult(w, cursorPosition(), widgetSnapEnabled())
+		} else {
+			snapped.rect = u.widgetDragTarget(w, cursorPosition(), false)
+		}
+		setWidgetBounds(w.hwnd, cur, snapped.rect)
+		if u.editing {
+			u.setEditGridPreview(snapped.guides)
+		}
+		if snapped.rect != cur && u.needsSpatialBackdrop() && time.Since(w.lastDragPresent) >= 16*time.Millisecond {
 			w.lastDragPresent = time.Now()
 			u.presentWidget(w)
 		}
@@ -1078,12 +1277,33 @@ func (u *UI) widgetMouseMove(w *widgetWindow, p point) {
 	}
 }
 
+// nearestLayoutDIP minimizes pixel drift when restoring the integer layout at fractional DPI.
+func nearestLayoutDIP(pixels, dpi int32) int32 {
+	dip := unscale(pixels, dpi)
+	delta := pixels - scale(dip, dpi)
+	next := dip + 1
+	if delta < 0 {
+		next = dip - 1
+	}
+	if abs32(pixels-scale(next, dpi)) < abs32(delta) {
+		return next
+	}
+	return dip
+}
+
 func (u *UI) commitWidgetBounds(w *widgetWindow, r rect) {
 	m := desktopMonitorAt(point{(r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2})
-	clamped := clampWidget(r, m.info.Work)
+	var clamped rect
+	toDIP := unscale
+	if u.editing {
+		clamped = clampWidgetCard(r, m.info.Work, m.dpi, w.cardColors())
+		toDIP = nearestLayoutDIP
+	} else {
+		clamped = clampWidget(r, m.info.Work)
+	}
 	setWidgetBounds(w.hwnd, r, clamped)
 	r = clamped
-	heightDip := int(unscale(r.height(), m.dpi))
+	heightDip := int(toDIP(r.height(), m.dpi))
 	if w.collapsed && w.expandedHeight > 0 {
 		heightDip = w.expandedHeight
 	} else if !w.collapsed {
@@ -1091,9 +1311,9 @@ func (u *UI) commitWidgetBounds(w *widgetWindow, r rect) {
 	}
 	layout := &w.model.Layout
 	layout.Monitor = m.id
-	layout.X = int(unscale(r.Left-m.info.Work.Left, m.dpi))
-	layout.Y = int(unscale(r.Top-m.info.Work.Top, m.dpi))
-	layout.Width = int(unscale(r.width(), m.dpi))
+	layout.X = int(toDIP(r.Left-m.info.Work.Left, m.dpi))
+	layout.Y = int(toDIP(r.Top-m.info.Work.Top, m.dpi))
+	layout.Width = int(toDIP(r.width(), m.dpi))
 	layout.Height = heightDip
 	layout.Placed = true
 	layout.Collapsed = w.collapsed
@@ -1119,15 +1339,23 @@ func (u *UI) persistWidgetLayout(w *widgetWindow) {
 func (u *UI) widgetMouseUp(w *widgetWindow, p point) {
 	if w.resizing || w.dragging {
 		r := windowRect(w.hwnd)
-		if w.dragging {
+		if w.dragging || u.editing {
 			// A button-up can arrive before a final WM_MOUSEMOVE. Use the
 			// release event's client coordinates on our borderless window.
 			cursor := point{r.Left + p.X, r.Top + p.Y}
-			target := u.widgetDragTarget(w, cursor, widgetSnapEnabled())
+			var target rect
+			if w.resizing {
+				target = u.widgetEditResizeResult(w, cursor, widgetSnapEnabled()).rect
+			} else if u.editing {
+				target = u.widgetEditDragResult(w, cursor, widgetSnapEnabled()).rect
+			} else {
+				target = u.widgetDragTarget(w, cursor, widgetSnapEnabled())
+			}
 			setWidgetBounds(w.hwnd, r, target)
 			r = windowRect(w.hwnd)
 		}
-		w.resizing, w.dragging = false, false
+		w.resizing, w.dragging, w.dragMoved = false, false, false
+		u.clearEditGridPreview()
 		releaseCapture.Call()
 		if r != w.dragStart {
 			u.commitWidgetBounds(w, r)
@@ -1262,8 +1490,11 @@ func (u *UI) activateWidgetMenu(w *widgetWindow, h widgetHit, p point) bool {
 
 func (u *UI) cancelWidgetInput(w *widgetWindow) {
 	dragging, resizing, pressed := w.dragging, w.resizing, w.pressed
-	w.dragging, w.resizing, w.pressed = false, false, nil
+	w.dragging, w.resizing, w.dragMoved, w.pressed = false, false, false, nil
 	w.sliderDragging, w.sliderControl = false, ""
+	if dragging || resizing {
+		u.clearEditGridPreview()
+	}
 	if u.itemDrag != nil && u.itemDrag.source == w {
 		u.endItemDrag()
 	}

@@ -207,6 +207,20 @@ func widgetRect(r image.Rectangle) rect {
 	return rect{int32(r.Min.X), int32(r.Min.Y), int32(r.Max.X), int32(r.Max.Y)}
 }
 
+func widgetCardRect(bounds rect, dpi int32, colors gioui.WidgetColors) rect {
+	size := image.Pt(int(bounds.width()), int(bounds.height()))
+	origin := image.Pt(int(bounds.Left), int(bounds.Top))
+	return widgetRect(gioui.WidgetFrame(size, int(dpi), colors).Add(origin))
+}
+
+func (w *widgetWindow) cardColors() gioui.WidgetColors {
+	if w.layeredOK {
+		return w.frame.key.colors
+	}
+	// The GDI fallback draws the panel across the entire window.
+	return gioui.WidgetColors{}
+}
+
 func (u *UI) buildWidgetHits(w *widgetWindow) {
 	if w == nil || w.hwnd == 0 {
 		return
@@ -266,14 +280,7 @@ func (u *UI) widgetKeyAndOptions(w *widgetWindow, size image.Point) (widgetVisua
 			wr := windowRect(w.hwnd)
 			key.screenPos = point{wr.Left, wr.Top}
 			key.backdropVersion = u.backdrop.version
-			alpha := uint8(max(0, min(100, key.colors.Opacity)) * 255 / 100)
-			padL, padT, padR, padB := gioui.SpatialGlassPadding(size, key.dpi, true, alpha)
-			frameScreen := image.Rect(
-				int(wr.Left)+padL,
-				int(wr.Top)+padT,
-				int(wr.Left)+size.X-padR,
-				int(wr.Top)+size.Y-padB,
-			)
+			frameScreen := gioui.WidgetFrame(size, key.dpi, key.colors).Add(image.Pt(int(wr.Left), int(wr.Top)))
 			backdrop = u.backdrop.sliceForRect(frameScreen)
 		}
 	}

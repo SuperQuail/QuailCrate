@@ -142,6 +142,7 @@ type UI struct {
 	widgetModels                                                          []Widget
 	itemDrag                                                              *itemDragState
 	editing                                                               bool
+	editGrid                                                              editGridManager
 	popup                                                                 *textPrompt
 	picker                                                                *optionPicker
 	menu                                                                  *popupMenu
@@ -274,7 +275,7 @@ func (u *UI) registerClasses() error {
 	cursor, _, _ := loadCursor.Call(0, 32512)
 	callback := syscall.NewCallback(windowProcedure)
 	chromeCallback := syscall.NewCallback(chromeWindowProcedure)
-	for _, name := range []string{hostClass, launcherClass, settingsClass, widgetClass, promptClass, pickerClass, menuClass, chromeClass} {
+	for _, name := range []string{hostClass, launcherClass, settingsClass, widgetClass, promptClass, pickerClass, menuClass, chromeClass, editGridClass} {
 		proc := callback
 		if name == chromeClass {
 			proc = chromeCallback
@@ -329,6 +330,10 @@ func windowProcedure(hwnd, msg, wParam, lParam uintptr) uintptr {
 				if result, ok := u.widgetProcedure(widget, msg, wParam, lParam); ok {
 					return result
 				}
+			} else if u.isEditGridWindow(hwnd) {
+				if result, ok := u.editGridProcedure(hwnd, msg, wParam, lParam); ok {
+					return result
+				}
 			}
 		}
 	}
@@ -358,11 +363,15 @@ func (u *UI) hostProcedure(msg, wParam, lParam uintptr) (uintptr, bool) {
 			u.showLauncher()
 		}
 	case wmTimer:
-		if wParam == mainTimer && len(u.widgetModels) != 0 {
+		if wParam == mainTimer && (len(u.widgetModels) != 0 || u.editing) {
 			u.updateDesktop()
 		}
 	case wmDisplayChange, wmSettingChange:
 		u.repositionWidgets()
+		if u.editing {
+			u.syncEditGrid()
+			u.updateDesktop()
+		}
 		if u.needsSpatialBackdrop() {
 			u.refreshWallpaperBackdrop(false)
 		}
@@ -485,6 +494,9 @@ func (u *UI) applyAppearance(cfg apptheme.Config) {
 		u.buildWidgetHits(widget)
 		u.presentWidget(widget)
 	}
+	if u.editing {
+		u.syncEditGrid()
+	}
 }
 
 func (u *UI) observePluginApps() {
@@ -580,6 +592,7 @@ func (u *UI) cleanup() {
 	for _, widget := range u.widgets {
 		u.destroyWidget(widget)
 	}
+	u.clearEditGrid()
 	u.removeTray()
 	if u.hotkeyID != 0 {
 		unregisterHotKey.Call(u.host, u.hotkeyID)
