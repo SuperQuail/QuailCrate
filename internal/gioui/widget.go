@@ -164,19 +164,28 @@ type widgetLayout struct {
 	isDark       bool
 }
 
-func LayoutWidget(view v1.View, options WidgetOptions, canvas WidgetCanvas) WidgetGeometry {
-	alpha := uint8(255)
-	shadow := false
-	if options.Colors.Translucent {
-		op := max(0, min(100, options.Colors.Opacity))
-		alpha = uint8(op * 255 / 100)
-		shadow = op < 52
+// WidgetFrame returns the visible panel bounds within the widget window.
+func WidgetFrame(size image.Point, dpi int, colors WidgetColors) image.Rectangle {
+	if colors.Translucent && theme.NormalizeGlassStyle(colors.GlassStyle) == theme.GlassSmoked {
+		left, top, right, bottom := SpatialGlassPadding(size, dpi, true, colors.surfaceAlpha())
+		return image.Rect(left, top, size.X-right, size.Y-bottom)
 	}
+	return image.Rectangle{Max: size}
+}
+
+func (c WidgetColors) surfaceAlpha() uint8 {
+	if c.Translucent {
+		return uint8(max(0, min(100, c.Opacity)) * 255 / 100)
+	}
+	return 255
+}
+
+func LayoutWidget(view v1.View, options WidgetOptions, canvas WidgetCanvas) WidgetGeometry {
 	w := widgetLayout{
 		WidgetOptions: options,
 		canvas:        canvas,
-		surfaceAlpha:  alpha,
-		shadowText:    shadow,
+		surfaceAlpha:  options.Colors.surfaceAlpha(),
+		shadowText:    options.Colors.Translucent && options.Colors.Opacity < 52,
 		glassStyle:    theme.NormalizeGlassStyle(options.Colors.GlassStyle),
 		isDark:        theme.Luminance(options.Colors.Surface) < 0.45,
 	}
@@ -263,11 +272,7 @@ func (w *widgetLayout) draw(view v1.View) {
 	}
 	c := w.Colors
 	isSpatialGlass := w.Colors.Translucent && w.glassStyle == theme.GlassSmoked
-	padL, padT, padR, padB := 0, 0, 0, 0
-	if isSpatialGlass {
-		padL, padT, padR, padB = SpatialGlassPadding(w.Size, w.DPI, w.Colors.Translucent, w.surfaceAlpha)
-	}
-	frame := image.Rect(padL, padT, width-padR, height-padB)
+	frame := WidgetFrame(w.Size, w.DPI, c)
 
 	if isSpatialGlass {
 		const spatialRadDp = 18
@@ -430,9 +435,12 @@ func (w *widgetLayout) draw(view v1.View) {
 
 	treeLeaves(tree.Body, image.Rect(left, headerBottom+px(8), right, frame.Max.Y-px(10)), px, w.drawLeaf)
 
-	// Subtle geek resize corner grip cue when hovering an unlocked widget.
-	if w.MouseInside && !w.Locked && w.canvas != nil {
+	// Subtle geek resize corner grip cue when hovering an unlocked widget or editing layout.
+	if w.canvas != nil && (w.MoveHint != "" || (w.MouseInside && !w.Locked)) {
 		gripCol := w.alphaOf(c.Secondary, 145)
+		if w.MoveHint != "" {
+			gripCol = w.alphaOf(c.Accent, 210)
+		}
 		gx, gy := frame.Max.X-px(5), frame.Max.Y-px(5)
 		w.fill(image.Rect(gx-px(5), gy, gx, gy+line), gripCol, 0)
 		w.fill(image.Rect(gx, gy-px(5), gx+line, gy+line), gripCol, 0)

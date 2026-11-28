@@ -215,9 +215,9 @@ func (u *UI) paintDesktopSettings(hdc uintptr, m settingsMetrics, p palette) {
 	card := m.layoutCard()
 	settingsCard(hdc, m.screen(card), m.dpi, p)
 	text(hdc, m.screen(rect{card.Left + 18, card.Top + 13, card.Right - 203, card.Top + 41}), u.label("桌面布局", "Desktop layout"), s.bold, p.text, 0)
-	status := u.label("进入编辑模式后，拖动组件标题栏调整位置。", "Enter edit mode to move widgets by their title bars.")
+	status := u.label("进入编辑模式后显示配色网格并启用实时吸附，拖动标题栏即可移动。", "Enter edit mode to show the themed alignment grid with live snapping.")
 	if u.editing {
-		status = u.label("布局编辑中，拖动组件标题栏即可移动。", "Layout editing is active. Drag a widget by its title bar.")
+		status = u.label("网格吸附已启用，拖动或缩放组件将自动对齐网格与相邻面板（按住 Alt 自由微调）。", "Grid snapping is active. Drag or resize widgets to snap (hold Alt for free placement).")
 	}
 	settingsParagraph(hdc, m.screen(rect{card.Left + 18, card.Top + 43, card.Right - 204, card.Bottom - 8}), status, s.small, p.secondary)
 }
