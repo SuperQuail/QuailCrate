@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "version": "0.1.0-alpha.3",
-  "created_at": "2026-11-28T12:08:30.6209789Z",
+  "version": "0.1.0-alpha.4",
+  "created_at": "2026-11-28T14:44:11.2476799Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:f82319f9c22648e4ae14b6e2983586914caae39ba3c34e11c92af65e0634acfe",
+  "fingerprint": "sha256:fd6eb75a6ad10bc0fc7571b5f77ff66cb8e14a843afc2e62c23fb5a2644e2657",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -17,25 +17,25 @@
       "pwsh -NoProfile -File scripts/build.ps1 -VerifyOnly"
     ],
     "skipped": false,
-    "at": "2026-11-28T12:08:30.6209789Z"
+    "at": "2026-11-28T14:44:11.2476799Z"
   },
   "packages": [
     {
       "name": "go@quailcrate",
       "path": ".",
       "resolver": "go",
-      "current": "0.1.0-alpha.2",
-      "next": "0.1.0-alpha.3",
+      "current": "0.1.0-alpha.3",
+      "next": "0.1.0-alpha.4",
       "bump": "minor",
-      "tag": "v0.1.0-alpha.3",
+      "tag": "v0.1.0-alpha.4",
       "publish": false
     }
   ],
   "releases": [
     {
-      "version": "0.1.0-alpha.3",
-      "tag": "v0.1.0-alpha.3",
-      "previous_tag": "v0.1.0-alpha.2",
+      "version": "0.1.0-alpha.4",
+      "tag": "v0.1.0-alpha.4",
+      "previous_tag": "v0.1.0-alpha.3",
       "packages": [
         "go@quailcrate"
       ],
@@ -43,6 +43,19 @@
     }
   ],
   "changes": [
+    {
+      "file": ".changes/desktop-edit-grid.md",
+      "type": "feat",
+      "scope": "desktop",
+      "bump": "minor",
+      "packages": [
+        "go@quailcrate"
+      ],
+      "body": "Add a theme-aware per-monitor alignment grid overlay and live magnetic snapping to grid lines, neighbor widgets, and work-area edges during desktop layout editing, with dynamic alignment guides and `Alt` free-placement support.",
+      "commit": "1dab10cda44d54893dcc1e41a12b7b9d21240e1d",
+      "commit_url": "https://github.com/SuperQuail/QuailCrate/commit/1dab10cda44d54893dcc1e41a12b7b9d21240e1d",
+      "author": "Wsrsq"
+    },
     {
       "file": ".changes/extract-music-plugin.md",
       "type": "refactor",
@@ -173,10 +186,13 @@
     }
   ],
   "previous_changes": [
+    ".changes/extract-music-plugin.md",
+    ".changes/github-plugin-install.md",
     ".changes/initial.md",
     ".changes/installer-unicode-shortcut.md",
     ".changes/managed-windows-release.md",
     ".changes/silent-auto-update.md",
+    ".changes/simplify-native-badge.md",
     ".changes/windows-audio-ci.md",
     ".changes/windows-go-cache.md",
     ".changes/windows-signin-startup.md"
