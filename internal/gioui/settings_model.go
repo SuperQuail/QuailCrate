@@ -5,10 +5,12 @@ import (
 
 	"quailcrate/internal/pluginapps"
 	"quailcrate/internal/theme"
+	v1 "quailcrate/pluginapi/v1"
 	v2 "quailcrate/pluginapi/v2"
 )
 
 const (
+	PageCards      = "cards"
 	PageGeneral    = "general"
 	PageAppearance = "appearance"
 	PageDesktop    = "desktop"
@@ -30,6 +32,7 @@ type SettingsModel struct {
 	Plugins           []SettingsPlugin
 	PluginInstall     SettingsPluginInstall
 	Commands          []SettingsCommand
+	Widgets           []SettingsWidgetSource
 	AppTabs           []pluginapps.Tab
 	Update            SettingsUpdate
 	Autostart         SettingsAutostart
@@ -124,6 +127,25 @@ type SettingsCommand struct {
 	Generation                                uint64
 }
 
+// SettingsWidgetSource groups the desktop cards one plugin contributes, so the
+// cards page can list every control under the plugin it comes from.
+type SettingsWidgetSource struct {
+	PluginID, Name, Icon string
+	// Colors is the plugin's resolved widget appearance, used by the previews.
+	Colors  WidgetColors
+	Widgets []SettingsWidget
+}
+
+// SettingsWidget is one widget definition a plugin declares. Dragging its card
+// onto the desktop creates an instance at the drop point. View is a live
+// instance used for the card preview and is nil when nothing is on the desktop.
+type SettingsWidget struct {
+	Type, Title   string
+	Width, Height int
+	Instances     int
+	View          *v1.View
+}
+
 type SettingsActionKind string
 
 const (
@@ -135,6 +157,7 @@ const (
 	TogglePlugin            SettingsActionKind = "toggle"
 	RevokePermission        SettingsActionKind = "revoke-permission"
 	RunCommand              SettingsActionKind = "command"
+	DragWidget              SettingsActionKind = "drag-widget"
 	OpenAppTab              SettingsActionKind = "open-app-tab"
 	ToggleAppsExpanded      SettingsActionKind = "toggle-apps-expanded"
 	OpenAppsMenu            SettingsActionKind = "open-apps-menu"

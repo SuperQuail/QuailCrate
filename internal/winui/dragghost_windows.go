@@ -23,12 +23,18 @@ type itemDragState struct {
 	fromIndex    int
 	active       bool
 	targetWidget *widgetWindow
-	ghostHwnd    uintptr
-	ghostFrame   widgetFrame
-	ghostSize    image.Point
-	ghostDPI     int
-	ghostKey     string
-	ghostVisible bool
+	ghost        dragGhostWindow
+}
+
+// dragGhostWindow caches the floating preview a drag shows under the pointer.
+// Item drags and settings-card drags share it.
+type dragGhostWindow struct {
+	hwnd    uintptr
+	frame   widgetFrame
+	size    image.Point
+	dpi     int
+	key     string
+	visible bool
 }
 
 type itemDropTarget struct {
@@ -277,20 +283,27 @@ func (u *UI) presentDragGhost(d *itemDragState, screenPt point, badge string) {
 		Icon:        iconImg,
 		TargetBadge: badge,
 	}
+	u.presentGhost(&d.ghost, opt, screenPt, badge)
+}
+
+// presentGhost renders the floating preview and follows the pointer with it.
+func (u *UI) presentGhost(gh *dragGhostWindow, opt gioui.DragGhostOptions, screenPt point, badge string) {
+	dpi := opt.DPI
 	size := gioui.MeasureDragGhost(opt)
 	if size.X < 1 || size.Y < 1 {
 		return
 	}
-	key := fmt.Sprintf("%d|%s|%s|%t|%d|%d", dpi, u.locale, badge, iconImg != nil, colors.IconSize, colors.CornerRadius)
-	if d.ghostHwnd == 0 {
+	key := fmt.Sprintf("%d|%s|%s|%t|%d|%d", dpi, u.locale, badge, opt.Icon != nil, opt.Colors.IconSize, opt.Colors.CornerRadius)
+	if gh.hwnd == 0 {
 		ex := uintptr(wsExToolWindow | wsExTopmost | wsExLayered | wsExTransparent | wsExNoActivate)
 		h, err := window(chromeClass, "", ex, wsPopup, rect{Right: int32(size.X), Bottom: int32(size.Y)}, 0, 0, u.module)
 		if err != nil {
 			return
 		}
-		d.ghostHwnd = h
+		gh.hwnd = h
 	}
 
+	mon := desktopMonitorAt(screenPt)
 	// Offset slightly below-right of the pointer tip so the user can aim cleanly at tabs/slots.
 	pad := int32(8 * dpi / 96)
 	offX := int32(12*dpi/96) - pad
@@ -309,26 +322,39 @@ func (u *UI) presentDragGhost(d *itemDragState, screenPt point, badge string) {
 		y = max(work.Top, min(y, work.Bottom-int32(size.Y)))
 	}
 
-	if d.ghostKey != key || d.ghostSize != size {
-		if u.renderDragGhost(d, opt, size) {
-			d.ghostKey = key
-			d.ghostSize = size
-			d.ghostDPI = dpi
+	if gh.key != key || gh.size != size {
+		if u.renderGhost(gh, opt, size) {
+			gh.key = key
+			gh.size = size
+			gh.dpi = dpi
 		}
 	}
-	if d.ghostKey == "" {
+	if gh.key == "" {
 		return
 	}
 
 	flags := uintptr(swpNoSize | swpNoActivate | swpNoOwnerZOrder)
-	setWindowPos.Call(d.ghostHwnd, hwndTopmost, coord(x), coord(y), 0, 0, flags)
-	if !d.ghostVisible {
-		showWindow.Call(d.ghostHwnd, swShowNoActivate)
-		d.ghostVisible = true
+	setWindowPos.Call(gh.hwnd, hwndTopmost, coord(x), coord(y), 0, 0, flags)
+	if !gh.visible {
+		showWindow.Call(gh.hwnd, swShowNoActivate)
+		gh.visible = true
 	}
 }
 
-func (u *UI) renderDragGhost(d *itemDragState, opt gioui.DragGhostOptions, size image.Point) bool {
+// hideGhost releases the preview surface and destroys its window.
+func (u *UI) hideGhost(gh *dragGhostWindow) {
+	if gh == nil {
+		return
+	}
+	gh.frame.release()
+	if gh.hwnd != 0 {
+		destroyWindow.Call(gh.hwnd)
+		gh.hwnd = 0
+	}
+	gh.key, gh.visible = "", false
+}
+
+func (u *UI) renderGhost(gh *dragGhostWindow, opt gioui.DragGhostOptions, size image.Point) bool {
 	r := &u.widgetRenderer
 	var target image.Point
 	if r.window != nil {
@@ -370,13 +396,13 @@ func (u *UI) renderDragGhost(d *itemDragState, opt gioui.DragGhostOptions, size 
 	if err := r.window.Frame(&r.ops); err != nil {
 		return false
 	}
-	if d.ghostFrame.image == nil || d.ghostFrame.image.Rect.Size() != size {
-		d.ghostFrame.image = image.NewRGBA(image.Rectangle{Max: size})
+	if gh.frame.image == nil || gh.frame.image.Rect.Size() != size {
+		gh.frame.image = image.NewRGBA(image.Rectangle{Max: size})
 	}
-	if err := r.window.Screenshot(d.ghostFrame.image); err != nil {
+	if err := r.window.Screenshot(gh.frame.image); err != nil {
 		return false
 	}
-	return presentLayeredBitmap(d.ghostHwnd, &d.ghostFrame)
+	return presentLayeredBitmap(gh.hwnd, &gh.frame)
 }
 
 func (u *UI) endItemDrag() {
@@ -385,11 +411,7 @@ func (u *UI) endItemDrag() {
 		return
 	}
 	u.itemDrag = nil
-	d.ghostFrame.release()
-	if d.ghostHwnd != 0 {
-		destroyWindow.Call(d.ghostHwnd)
-		d.ghostHwnd = 0
-	}
+	u.hideGhost(&d.ghost)
 	if d.targetWidget != nil && d.targetWidget != d.source {
 		tw := d.targetWidget
 		if tw.dropControl != "" || tw.dropIndex != 0 {

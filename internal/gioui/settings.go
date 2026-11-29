@@ -23,14 +23,15 @@ import (
 type settingsPage int
 
 const (
-	generalPage settingsPage = iota
+	cardsPage settingsPage = iota
+	generalPage
 	appearancePage
 	desktopPage
 	commandsPage
 	pluginsPage
 )
 
-var settingsPageIDs = [...]string{PageGeneral, PageAppearance, PageDesktop, PageCommands, PagePlugins}
+var settingsPageIDs = [...]string{PageCards, PageGeneral, PageAppearance, PageDesktop, PageCommands, PagePlugins}
 
 // SettingsView owns input state across frames. Use it on the window's event loop.
 type SettingsView struct {
@@ -41,7 +42,7 @@ type SettingsView struct {
 	sectionListPage                string
 	page                           settingsPage
 	theme                          *material.Theme
-	nav                            [5]widget.Clickable
+	nav                            [6]widget.Clickable
 	appsToggle                     widget.Clickable
 	appsExpanded                   bool
 	appsExpandedInit               bool
@@ -62,6 +63,9 @@ type SettingsView struct {
 	shortcut                       widget.Editor
 	lastHotkey                     string
 	pluginsList, commandsList      widget.List
+	cardsList                      widget.List
+	cardButtons                    map[string]*widget.Clickable
+	cardPressed                    map[string]bool
 	appearanceList                 widget.List
 	pluginButtons                  map[string]*settingsPluginButtons
 	expandedPluginPerms            string
@@ -101,7 +105,7 @@ type settingsPluginButtons struct {
 	revoke                   map[string]*widget.Clickable
 }
 
-func NewSettingsView() *SettingsView    { return &SettingsView{} }
+func NewSettingsView() *SettingsView    { return &SettingsView{page: generalPage} }
 func (s *SettingsView) ShowAppearance() { s.SetPage(PageAppearance) }
 func (s *SettingsView) ShowDesktop()    { s.SetPage(PageDesktop) }
 func (s *SettingsView) ShowCommands()   { s.SetPage(PageCommands) }
@@ -209,6 +213,9 @@ func (s *SettingsView) Layout(gtx layout.Context, m SettingsModel, emit func(Set
 		s.commandButtons = make(map[[2]string]*widget.Clickable)
 		s.appTabButtons = make(map[[2]string]*widget.Clickable)
 		s.extraNav = make(map[string]*widget.Clickable)
+		s.cardButtons = make(map[string]*widget.Clickable)
+		s.cardPressed = make(map[string]bool)
+		s.cardsList.Axis = layout.Vertical
 		s.sectionList.Axis = layout.Vertical
 		s.sidebarList.Axis = layout.Vertical
 		s.targetButtons = make(map[string]*widget.Clickable)
@@ -290,7 +297,7 @@ func (f settingsFrame) titleBar(gtx layout.Context) {
 		dragClip := clip.Rect(image.Rect(0, 0, controlsLeft, h)).Push(gtx.Ops)
 		system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
 		dragClip.Pop()
-		section := [...]string{"GENERAL", "APPEARANCE", "DESKTOP", "COMMANDS", "PLUGINS"}[f.page]
+		section := [...]string{"CARDS", "GENERAL", "APPEARANCE", "DESKTOP", "COMMANDS", "PLUGINS"}[f.page]
 		if declared := f.model.Definition.Section(f.CurrentPage()); declared != nil {
 			section = declared.Title
 		}
@@ -474,8 +481,9 @@ func (f settingsFrame) textButtonWithDescription(gtx layout.Context, r image.Rec
 	})
 }
 
-func (f settingsFrame) navTitles() [5]string {
-	return [5]string{
+func (f settingsFrame) navTitles() [6]string {
+	return [6]string{
+		f.tr("卡片", "Cards"),
 		f.tr("常规", "General"),
 		f.tr("外观", "Appearance"),
 		f.tr("桌面", "Desktop"),
@@ -667,6 +675,7 @@ func (f settingsFrame) content(gtx layout.Context) {
 	pad := f.contentPadding(gtx)
 	title := f.navTitles()[f.page]
 	subtitle := [...]string{
+		f.tr("按来源浏览插件提供的桌面卡片，拖出窗口放到桌面即可添加。", "Browse desktop cards by source and drag one out onto the desktop to add it."),
 		f.tr("配置快速启动快捷键、界面语言、开机启动与应用更新。", "Configure launcher shortcut, display language, sign-in startup, and updates."),
 		f.tr("切换内置主题配色，为每个组件定制独立外观与壁纸透明穿透。", "Pick built-in themes and customize per-component colors and wallpaper opacity."),
 		f.tr("调整桌面组件的布局位置与锁定编辑状态。", "Arrange desktop widgets and manage layout editing."),
@@ -714,6 +723,8 @@ func (f settingsFrame) content(gtx layout.Context) {
 	}
 	settingsArea(gtx, image.Rect(pad, bodyTop, w-pad, h-p(12)), func(gtx layout.Context) {
 		switch f.page {
+		case cardsPage:
+			f.cards(gtx)
 		case desktopPage:
 			f.desktop(gtx)
 		case commandsPage:

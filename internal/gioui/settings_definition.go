@@ -20,7 +20,7 @@ func (f settingsFrame) sections() []v2.SettingsSection {
 	if f.model.Definition != nil {
 		return f.model.Definition.Sections
 	}
-	icons := [...]string{"settings", "palette", "desktop", "command", "code"}
+	icons := [...]string{"grid", "settings", "palette", "desktop", "command", "code"}
 	titles := f.navTitles()
 	out := make([]v2.SettingsSection, len(settingsPageIDs))
 	for i, id := range settingsPageIDs {
@@ -85,6 +85,11 @@ func (f settingsFrame) declaredCards(gtx layout.Context, section v2.SettingsSect
 				if w < p(530) {
 					cardH = p(138)
 				}
+			case "cards":
+				usable := max(p(120), height)
+				settingsArea(gtx, image.Rect(0, 0, w, usable), func(gtx layout.Context) {
+					cardH = f.cards(gtx)
+				})
 			case "commands":
 				usable := max(p(120), height)
 				settingsArea(gtx, image.Rect(0, 0, w, usable), f.commands)

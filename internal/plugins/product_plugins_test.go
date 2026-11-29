@@ -54,6 +54,40 @@ func productCall(t *testing.T, runtime *luaRuntime, op string, payload v1.Payloa
 	return response.Data
 }
 
+// A card dragged out of the settings gallery must become a normal instance:
+// the plugin initialises its state and its own delete flow removes it again.
+func TestDesktopGroupsGalleryWidgetCreationAndDeletion(t *testing.T) {
+	runtime := productFixture(t, "plugins", "desktop-groups")
+	init := productCall(t, runtime, "init", v1.Payload{})
+	created := productCall(t, runtime, "event", v1.Payload{
+		State: init.State,
+		Event: &v1.Event{Type: "widget.create", WidgetID: "group-2", WidgetType: "group"},
+	})
+	type groupState struct {
+		Groups map[string]json.RawMessage `json:"groups"`
+	}
+	var afterCreate groupState
+	if err := json.Unmarshal(created.State, &afterCreate); err != nil || afterCreate.Groups["group-2"] == nil {
+		t.Fatalf("created state = %s, err = %v", created.State, err)
+	}
+
+	prompt := productCall(t, runtime, "event", v1.Payload{State: created.State,
+		Event: &v1.Event{Type: "widget.action", WidgetID: "group-2", ControlID: "delete"}})
+	if len(prompt.Actions) != 1 || prompt.Actions[0].Type != "ui.confirm" {
+		t.Fatalf("delete prompt = %+v, want a confirmation dialog", prompt.Actions)
+	}
+
+	removed := productCall(t, runtime, "event", v1.Payload{State: created.State,
+		Event: &v1.Event{Type: "action.result", WidgetID: "group-2", ActionID: "delete"}})
+	if len(removed.Actions) != 1 || removed.Actions[0].Type != "widget.delete" || removed.Actions[0].WidgetID != "group-2" {
+		t.Fatalf("delete actions = %+v, want widget.delete for the instance", removed.Actions)
+	}
+	var afterDelete groupState
+	if err := json.Unmarshal(removed.State, &afterDelete); err != nil || afterDelete.Groups["group-2"] != nil {
+		t.Fatalf("state after delete = %s, err = %v", removed.State, err)
+	}
+}
+
 func TestLauncherPluginSearchAndLaunch(t *testing.T) {
 	runtime := productFixture(t, "plugins", "launcher")
 	init := productCall(t, runtime, "init", v1.Payload{})

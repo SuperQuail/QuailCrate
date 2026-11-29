@@ -62,6 +62,7 @@ var (
 	releaseCapture             = user32.NewProc("ReleaseCapture")
 	trackMouseEvent            = user32.NewProc("TrackMouseEvent")
 	getKeyState                = user32.NewProc("GetKeyState")
+	getAsyncKeyState           = user32.NewProc("GetAsyncKeyState")
 	monitorFromPoint           = user32.NewProc("MonitorFromPoint")
 	monitorFromWindow          = user32.NewProc("MonitorFromWindow")
 	getMonitorInfo             = user32.NewProc("GetMonitorInfoW")

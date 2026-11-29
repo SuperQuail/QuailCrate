@@ -45,6 +45,8 @@ type Callbacks struct {
 	OpenPluginHomepage     func(string)
 	WidgetEvent            func(pluginID string, event v1.Event)
 	MoveWidget             func(pluginID, instanceID string, generation uint64, layout Layout)
+	AddWidget              func(pluginID, widgetType, monitor string, x, y int)
+	DeleteWidget           func(pluginID, instanceID string)
 	Command                func(pluginID, commandID string)
 	SystemChanged          func()
 	UpdateSnapshot         func() update.Snapshot
@@ -84,10 +86,16 @@ type Layout struct {
 
 type Widget struct {
 	Generation, Revision uint64
-	PluginID, ID         string
+	PluginID, ID, Type   string
 	Layout               Layout
 	View                 v1.View
 }
+
+// WidgetSource is one plugin's set of draggable desktop cards.
+type WidgetSource = gioui.SettingsWidgetSource
+
+// WidgetCard is one draggable desktop card a plugin declares.
+type WidgetCard = gioui.SettingsWidget
 
 type UI struct {
 	tray                                                                  []TrayEntry
@@ -140,7 +148,9 @@ type UI struct {
 	widgets                                                               map[string]*widgetWindow
 	widgetByWindow                                                        map[uintptr]*widgetWindow
 	widgetModels                                                          []Widget
+	widgetSources                                                         []WidgetSource
 	itemDrag                                                              *itemDragState
+	cardDrag                                                              *cardDragState
 	editing                                                               bool
 	popup                                                                 *textPrompt
 	picker                                                                *optionPicker
@@ -192,7 +202,7 @@ func New(cb Callbacks) *UI {
 		languagePreference: "system",
 		locale:             "zh-CN",
 		appearance:         apptheme.DefaultConfig(),
-		settingsPageID:     gioui.PageGeneral,
+		settingsPageID:     gioui.PageCards,
 		appWindows:         make(map[string]*pluginAppWindow),
 		appBounds:          make(map[string]AppWindowBounds),
 		settingsFields:     make(map[int]uintptr),

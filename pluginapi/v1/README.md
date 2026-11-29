@@ -115,6 +115,7 @@ Items have an `id`, `text`, optional `hint`, and an optional visual `state` of `
 - `widget.action` supplies `widgetId`, `controlId`, and an optional `itemId`.
 - `widget.drop` supplies the target widget and control IDs, a `paths` array, and a zero-based insertion index `to`.
 - `widget.reorder` supplies the widget and control IDs, optional `itemId`, and zero-based `from` and `to` indices.
+- `widget.create` announces an instance the user added from the host's settings gallery; it carries the new `widgetId` and its `widgetType`. Return `data.state` to initialise it, exactly as the plugin's own command would.
 - Add `date.changed` or `apps.changed` to `subscribe` to receive notifications. Application catalog events require `apps.read`.
 
 ## Application tabs
