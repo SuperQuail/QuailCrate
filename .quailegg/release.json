@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "version": "0.1.0-alpha.4",
-  "created_at": "2026-11-28T14:44:11.2476799Z",
+  "version": "0.1.0-alpha.5",
+  "created_at": "2026-11-29T13:44:21.2285835Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:fd6eb75a6ad10bc0fc7571b5f77ff66cb8e14a843afc2e62c23fb5a2644e2657",
+  "fingerprint": "sha256:1cbfd8107fc027954629dcf0e0053da285029ff81c208e9309aa461bacc08c07",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -17,25 +17,25 @@
       "pwsh -NoProfile -File scripts/build.ps1 -VerifyOnly"
     ],
     "skipped": false,
-    "at": "2026-11-28T14:44:11.2476799Z"
+    "at": "2026-11-29T13:44:21.2285835Z"
   },
   "packages": [
     {
       "name": "go@quailcrate",
       "path": ".",
       "resolver": "go",
-      "current": "0.1.0-alpha.3",
-      "next": "0.1.0-alpha.4",
+      "current": "0.1.0-alpha.4",
+      "next": "0.1.0-alpha.5",
       "bump": "minor",
-      "tag": "v0.1.0-alpha.4",
+      "tag": "v0.1.0-alpha.5",
       "publish": false
     }
   ],
   "releases": [
     {
-      "version": "0.1.0-alpha.4",
-      "tag": "v0.1.0-alpha.4",
-      "previous_tag": "v0.1.0-alpha.3",
+      "version": "0.1.0-alpha.5",
+      "tag": "v0.1.0-alpha.5",
+      "previous_tag": "v0.1.0-alpha.4",
       "packages": [
         "go@quailcrate"
       ],
@@ -120,6 +120,21 @@
       "author": "Wsrsq"
     },
     {
+      "file": ".changes/settings-cards-gallery.md",
+      "type": "feat",
+      "scope": "settings",
+      "bump": "minor",
+      "packages": [
+        "go@quailcrate"
+      ],
+      "body": "Settings gains a Cards gallery that lists every desktop widget the enabled plugins declare, previews each one with its real view, and drags new instances onto the desktop. The host initialises their plugin state through a new widget.create event, and any card can be removed again from its context menu.",
+      "commit": "c020f8587d1aea198f8946d737e4c2e35ebf0267",
+      "commit_url": "https://github.com/SuperQuail/QuailCrate/commit/c020f8587d1aea198f8946d737e4c2e35ebf0267",
+      "pull_number": 14,
+      "pull_url": "https://github.com/SuperQuail/QuailCrate/pull/14",
+      "author": "Tang-Tian-dev"
+    },
+    {
       "file": ".changes/silent-auto-update.md",
       "type": "feat",
       "scope": "updates",
@@ -186,6 +201,7 @@
     }
   ],
   "previous_changes": [
+    ".changes/desktop-edit-grid.md",
     ".changes/extract-music-plugin.md",
     ".changes/github-plugin-install.md",
     ".changes/initial.md",
