@@ -866,6 +866,7 @@ func (u *UI) openWidgetMenu(w *widgetWindow, p point) {
 		})
 	}
 	items = append(items, gioui.MenuItem{ID: "sys:appearance", Label: u.label("自定义外观与透明度…", "Appearance & opacity…"), Icon: "palette"})
+	items = append(items, gioui.MenuItem{ID: "sys:delete", Label: u.label("删除卡片", "Remove card"), Danger: true})
 
 	pal := u.appearance.Resolve(w.model.PluginID).Palette
 	generation := w.model.Generation
@@ -895,7 +896,29 @@ func (u *UI) openWidgetMenu(w *widgetWindow, p point) {
 			u.presentWidget(w)
 		case "sys:appearance":
 			u.showAppearanceSettings()
+		case "sys:delete":
+			u.confirmRemoveWidget(w, generation)
 		}
+	})
+}
+
+// confirmRemoveWidget deletes a widget instance after the user agrees. The card
+// stays in the settings gallery, so removal is reversible.
+func (u *UI) confirmRemoveWidget(w *widgetWindow, generation uint64) {
+	pluginID, widgetID := w.model.PluginID, w.model.ID
+	title := w.model.View.Title
+	if title == "" {
+		title = widgetID
+	}
+	body := fmt.Sprintf(u.label("确定移除「%s」吗？可以随时从「设置 → 卡片」重新拖出来。", "Remove “%s” from the desktop? You can drag it back out from Settings → Cards at any time."), title)
+	u.Confirm(u.label("删除卡片", "Remove card"), body, func(ok bool) {
+		if !ok || u.cb.DeleteWidget == nil {
+			return
+		}
+		if u.widgets[widgetKey(pluginID, widgetID)] != w || w.model.Generation != generation {
+			return
+		}
+		u.cb.DeleteWidget(pluginID, widgetID)
 	})
 }
 

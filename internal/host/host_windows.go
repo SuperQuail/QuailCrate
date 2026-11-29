@@ -94,6 +94,7 @@ type record struct {
 	cancel           context.CancelFunc
 	registration     v1.Data
 	widgets          []winui.Widget
+	previews         map[string]v1.View
 }
 
 var defaultPermissions = map[string][]string{
@@ -170,6 +171,12 @@ func (h *Host) Run() error {
 		WidgetEvent: func(id string, event v1.Event) { go h.event(id, event, event.Generation) },
 		MoveWidget: func(id, widgetID string, generation uint64, layout winui.Layout) {
 			go h.move(id, widgetID, generation, layout)
+		},
+		AddWidget: func(id, widgetType, monitor string, x, y int) {
+			go h.addWidget(id, widgetType, monitor, x, y)
+		},
+		DeleteWidget: func(id, widgetID string) {
+			go h.removeWidget(id, widgetID)
 		},
 		Command: func(id, command string) { go h.command(id, command, nil) },
 		SystemChanged: func() {
@@ -901,6 +908,7 @@ func (h *Host) clearPluginLocked(rec *record) *toolInstance {
 	rec.toolbox = nil
 	rec.widgets = nil
 	rec.registration = v1.Data{}
+	rec.previews = nil
 	return tools
 }
 
@@ -1000,6 +1008,7 @@ func (h *Host) publish() {
 		Message: text(h.locale, h.pluginInstall.english, h.pluginInstall.chinese), IsError: h.pluginInstall.failed,
 	})
 	h.ui.SetCommands(commands)
+	h.ui.SetWidgetSources(h.widgetSources())
 	h.ui.SetWidgets(widgets)
 }
 
@@ -1341,6 +1350,139 @@ func widgetDefinition(registration v1.Data, id string) (v1.WidgetDefinition, boo
 	return registration.Widgets[index], true
 }
 
+// widgetSources lists the desktop cards each running plugin declares together
+// with how many instances already sit on the desktop.
+func (h *Host) widgetSources() []winui.WidgetSource {
+	ids := make([]string, 0, len(h.records))
+	for id := range h.records {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	var sources []winui.WidgetSource
+	for _, id := range ids {
+		rec := h.records[id]
+		if rec.generation == 0 || len(rec.registration.Widgets) == 0 {
+			continue
+		}
+		source := winui.WidgetSource{PluginID: id, Name: rec.info.Name, Icon: rec.info.Icon}
+		for _, definition := range rec.registration.Widgets {
+			instances := 0
+			var preview *v1.View
+			for _, widget := range rec.widgets {
+				if widget.Type != definition.ID {
+					continue
+				}
+				instances++
+				if preview == nil {
+					view := widget.View
+					preview = &view
+				}
+			}
+			if preview == nil {
+				if view, ok := rec.previews[definition.ID]; ok {
+					preview = &view
+				}
+			}
+			source.Widgets = append(source.Widgets, winui.WidgetCard{
+				Type: definition.ID, Title: definition.Title,
+				Width: definition.Width, Height: definition.Height, Instances: instances, View: preview,
+			})
+		}
+		sources = append(sources, source)
+	}
+	return sources
+}
+
+// nextWidgetInstanceID picks a free instance id: the definition id first, then
+// "<type>-2", "<type>-3" and so on.
+func nextWidgetInstanceID(definitionID string, existing []store.Widget) string {
+	id := definitionID
+	for n := 2; slices.ContainsFunc(existing, func(w store.Widget) bool { return w.ID == id }); n++ {
+		id = fmt.Sprintf("%s-%d", definitionID, n)
+	}
+	return id
+}
+
+// addWidget creates a widget instance at a desktop point. It is how a card
+// dragged out of the settings page becomes a desktop widget.
+func (h *Host) addWidget(pluginID, widgetType, monitor string, x, y int) {
+	h.mu.Lock()
+	rec := h.records[pluginID]
+	if rec == nil || rec.generation == 0 {
+		h.mu.Unlock()
+		return
+	}
+	registration, generation := rec.registration, rec.generation
+	h.mu.Unlock()
+	definition, ok := widgetDefinition(registration, widgetType)
+	if !ok {
+		return
+	}
+	snapshot, err := h.db.Snapshot(h.ctx, pluginID)
+	if err != nil {
+		h.log.Warn("read widgets", "plugin", pluginID, "error", diagnostic.English(err))
+		return
+	}
+	id := nextWidgetInstanceID(definition.ID, snapshot.Widgets)
+	widget := newWidget(id, definition)
+	widget.Monitor, widget.X, widget.Y, widget.Placed = monitor, x, y, true
+	rec.serial.Lock()
+	defer rec.serial.Unlock()
+	if err := h.db.Apply(h.ctx, pluginID, store.Mutations{Create: []store.Widget{widget}}); err != nil {
+		h.log.Warn("add widget", "plugin", pluginID, "error", diagnostic.English(err))
+		return
+	}
+	if err := h.db.Move(h.ctx, pluginID, widget); err != nil {
+		h.log.Warn("place widget", "plugin", pluginID, "error", diagnostic.English(err))
+		return
+	}
+	// Hand the new instance to the plugin the way its own command would, then
+	// persist the state it returns. Without this a dragged card would render but
+	// stay a stranger to the plugin's own actions, such as delete.
+	if latest, err := h.db.Snapshot(h.ctx, pluginID); err == nil {
+		request := h.payload(latest)
+		request.Event = &v1.Event{Type: "widget.create", WidgetID: id, WidgetType: widgetType, Generation: generation}
+		response, err := h.manager.Call(h.ctx, pluginID, "event", request)
+		if err != nil {
+			h.log.Warn("initialise widget", "plugin", pluginID, "widget", id, "error", diagnostic.English(err))
+		} else if len(response.Data.State) > 0 {
+			if err := h.db.Apply(h.ctx, pluginID, store.Mutations{State: response.Data.State}); err != nil {
+				h.log.Warn("save widget state", "plugin", pluginID, "widget", id, "error", diagnostic.English(err))
+			}
+		}
+	}
+	h.refresh(rec, generation)
+	// A plugin that does not recognise the instance returns no view; drop the row
+	// rather than leave an invisible widget behind.
+	h.mu.Lock()
+	rendered := slices.ContainsFunc(rec.widgets, func(w winui.Widget) bool { return w.ID == id })
+	h.mu.Unlock()
+	if !rendered {
+		h.log.Warn("widget instance not rendered by plugin", "plugin", pluginID, "widget", id)
+		_ = h.db.Apply(h.ctx, pluginID, store.Mutations{Delete: []string{id}})
+	}
+}
+
+// removeWidget deletes one widget instance from the desktop. The card stays in
+// the settings gallery, so it can be dragged out again.
+func (h *Host) removeWidget(pluginID, widgetID string) {
+	h.mu.Lock()
+	rec := h.records[pluginID]
+	if rec == nil || rec.generation == 0 {
+		h.mu.Unlock()
+		return
+	}
+	generation := rec.generation
+	h.mu.Unlock()
+	rec.serial.Lock()
+	defer rec.serial.Unlock()
+	if err := h.db.Apply(h.ctx, pluginID, store.Mutations{Delete: []string{widgetID}}); err != nil {
+		h.log.Warn("remove widget", "plugin", pluginID, "widget", widgetID, "error", diagnostic.English(err))
+		return
+	}
+	h.refresh(rec, generation)
+}
+
 func (h *Host) refresh(rec *record, generation uint64) {
 	id := rec.info.ID
 	snapshot, err := h.db.Snapshot(h.ctx, id)
@@ -1388,10 +1530,10 @@ func (h *Host) refresh(rec *record, generation uint64) {
 			}
 			widgets = append(widgets, winui.Widget{
 				Generation: generation, Revision: revision,
-				PluginID: id, ID: widget.ID, View: *response.Data.View,
+				PluginID: id, ID: widget.ID, Type: widget.Type, View: *response.Data.View,
 				Layout: winui.Layout{
 					Revision: layoutRevision,
-					Monitor: widget.Monitor, X: widget.X, Y: widget.Y, Width: widget.Width,
+					Monitor:  widget.Monitor, X: widget.X, Y: widget.Y, Width: widget.Width,
 					Height: widget.Height, Placed: widget.Placed, Anchor: definition.Anchor,
 					Collapsed: widget.Collapsed, Locked: widget.Locked,
 					AlwaysOnTop: widget.AlwaysOnTop, ExpandedHeight: widget.ExpandedHeight,
@@ -1400,9 +1542,26 @@ func (h *Host) refresh(rec *record, generation uint64) {
 			})
 		}
 	}
+	// Cards with no instance still need a preview. Ask the plugin for the view
+	// its instance would show, so the settings gallery and the drag ghost work
+	// for any plugin without per-plugin code.
+	previews := make(map[string]v1.View, len(registration.Widgets))
+	for _, definition := range registration.Widgets {
+		if slices.ContainsFunc(widgets, func(w winui.Widget) bool { return w.Type == definition.ID }) {
+			continue
+		}
+		request := base
+		request.WidgetID, request.WidgetType = definition.ID, definition.ID
+		response, err := h.manager.Call(h.ctx, id, "widget_state", request)
+		if err != nil || response.Data.View == nil {
+			continue
+		}
+		previews[definition.ID] = *response.Data.View
+	}
 	h.mu.Lock()
 	if rec.generation == generation {
 		rec.widgets = widgets
+		rec.previews = previews
 	}
 	h.mu.Unlock()
 	h.publish()

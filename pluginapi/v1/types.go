@@ -141,6 +141,7 @@ type Event struct {
 	Type            string             `json:"type"`
 	TabID           string             `json:"tabId,omitempty"`
 	WidgetID        string             `json:"widgetId,omitempty"`
+	WidgetType      string             `json:"widgetType,omitempty"`
 	TargetWidgetID  string             `json:"targetWidgetId,omitempty"`
 	TargetTabID     string             `json:"targetTabId,omitempty"`
 	ControlID       string             `json:"controlId,omitempty"`

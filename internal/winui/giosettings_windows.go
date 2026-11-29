@@ -2,6 +2,7 @@ package winui
 
 import (
 	"log"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -71,6 +72,18 @@ func (u *UI) withHostSections(def *v2.Settings) *v2.Settings {
 		}
 	}
 
+	// The cards gallery is host-owned: it lists widgets from every plugin, so it
+	// stays available even when Workbench supplies the other sections.
+	if shell.Section(gioui.PageCards) == nil {
+		shell.Sections = append([]v2.SettingsSection{{
+			ID:          gioui.PageCards,
+			Title:       u.label("卡片", "Cards"),
+			Description: u.label("按来源浏览插件提供的桌面卡片，拖到桌面即可添加。", "Browse desktop cards by source and drag one onto the desktop."),
+			Icon:        "grid",
+			Cards:       []v2.SettingsCard{{Type: "cards", Title: u.label("全部卡片", "All cards")}},
+		}}, shell.Sections...)
+	}
+
 	var missingGeneral []v2.SettingsCard
 	if !settingsHasCard(shell.Sections, "autostart") {
 		missingGeneral = append(missingGeneral, v2.SettingsCard{
@@ -118,6 +131,35 @@ func (u *UI) withHostSections(def *v2.Settings) *v2.Settings {
 		})
 	}
 	return &shell
+}
+
+// widgetCards copies the published card sources and resolves the widget colors
+// each plugin uses, so the settings page previews the real card style.
+func (u *UI) widgetCards() []gioui.SettingsWidgetSource {
+	cards := make([]gioui.SettingsWidgetSource, len(u.widgetSources))
+	for i, source := range u.widgetSources {
+		cards[i] = source
+		cards[i].Colors = u.widgetColorsFor(source.PluginID)
+	}
+	return cards
+}
+
+// SetWidgetSources republishes the draggable desktop cards the settings page
+// lists under the plugin that provides them.
+func (u *UI) SetWidgetSources(sources []WidgetSource) {
+	u.post(func() {
+		if slices.EqualFunc(u.widgetSources, sources, func(a, b WidgetSource) bool {
+			return a.PluginID == b.PluginID && a.Name == b.Name && a.Icon == b.Icon &&
+				slices.EqualFunc(a.Widgets, b.Widgets, func(x, y WidgetCard) bool {
+					return x.Type == y.Type && x.Title == y.Title && x.Width == y.Width &&
+						x.Height == y.Height && x.Instances == y.Instances && reflect.DeepEqual(x.View, y.View)
+				})
+		}) {
+			return
+		}
+		u.widgetSources = sources
+		u.refreshSettings()
+	})
 }
 
 func (u *UI) settingsTitle() string {
@@ -182,6 +224,7 @@ func (u *UI) settingsModel() *gioui.SettingsModel {
 		Plugins:           u.plugins,
 		PluginInstall:     u.pluginInstall,
 		Commands:          u.listedCommands(),
+		Widgets:           u.widgetCards(),
 		AppTabs:           u.appSnapshot.Tabs,
 		Update:            u.settingsUpdateModel(),
 		Autostart:         u.settingsAutostartModel(),
@@ -437,6 +480,8 @@ func (u *UI) handleGioSettingsAction(a gioui.SettingsAction) {
 		}
 	case gioui.ToggleEditing:
 		u.setEditing(a.Enabled)
+	case gioui.DragWidget:
+		u.beginCardDrag(a)
 	case gioui.TogglePlugin:
 		for _, p := range u.plugins {
 			if p.ID == a.PluginID && p.CanToggle && p.Enabled != a.Enabled && u.cb.TogglePlugin != nil {

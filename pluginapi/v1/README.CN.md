@@ -122,6 +122,7 @@ Lua 入口返回单一函数，入参和响应都是表。普通对象用字符�
 - `widget.action` 包含 `widgetId`、`controlId` 和可选的 `itemId`。
 - `widget.drop` 包含目标 `widgetId`、`controlId`、路径数组 `paths` 及从零开始的插入位置 `to`。
 - `widget.reorder` 包含 `widgetId`、`controlId`、可选 `itemId` 及从零开始的 `from` 和 `to`。
+- `widget.create` 表示用户从宿主的设置卡片页新增了实例，携带新的 `widgetId` 与 `widgetType`。返回 `data.state` 完成初始化，效果与插件自身命令创建实例相同。
 - 在 `subscribe` 中声明 `date.changed` 或 `apps.changed` 后收到对应通知。应用通知要求 `apps.read`。
 
 ## 应用标签页

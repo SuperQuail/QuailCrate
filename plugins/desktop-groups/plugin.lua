@@ -1228,7 +1228,18 @@ return function(request)
         end
     end
     if request.op == "widget_state" then
-        return success(request, { view = view(payload.widgetId, state.groups[payload.widgetId], payload, strings) })
+        local widget_id = payload.widgetId
+        local group = state.groups[widget_id]
+        if not group then
+            -- Instances added from the settings card gallery start empty; the
+            -- group row is written to the plugin state on its first action.
+            local tab_id = "tab-" .. state.nextTab
+            state.nextTab = state.nextTab + 1
+            group = { name = strings.group, activeTabId = tab_id,
+                tabs = { { id = tab_id, name = strings.group, viewMode = "grid", items = json.array() } } }
+            state.groups[widget_id] = group
+        end
+        return success(request, { view = view(widget_id, group, payload, strings) })
     end
     if request.op == "event" then
         local event = payload.event or {}
@@ -1238,6 +1249,21 @@ return function(request)
         end
         if event.type == "action.result" then
             return success(request, handle_result(state, payload, event, strings))
+        end
+        if event.type == "widget.create" then
+            -- Instances added from the settings card gallery arrive here, the
+            -- same way the "new group" command creates one.
+            local widget_id = event.widgetId
+            if type(widget_id) ~= "string" or widget_id == "" then
+                return success(request, {})
+            end
+            if not state.groups[widget_id] then
+                local tab_id = "tab-" .. state.nextTab
+                state.nextTab = state.nextTab + 1
+                state.groups[widget_id] = { name = strings.group, activeTabId = tab_id,
+                    tabs = { { id = tab_id, name = strings.group, viewMode = "grid", items = json.array() } } }
+            end
+            return success(request, { state = state, actions = { { type = "widget.refresh", widgetId = widget_id } } })
         end
         local widget_id = event.widgetId
         if not state.groups[widget_id] then

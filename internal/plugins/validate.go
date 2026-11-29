@@ -11,7 +11,7 @@ import (
 	v2 "quailcrate/pluginapi/v2"
 )
 
-var eventTypes = []string{"date.changed", "apps.changed", "widget.action", "widget.drop", "widget.reorder", "widget.transfer", "widget.tabSelect", "tab.action", "action.result"}
+var eventTypes = []string{"date.changed", "apps.changed", "widget.create", "widget.action", "widget.drop", "widget.reorder", "widget.transfer", "widget.tabSelect", "tab.action", "action.result"}
 
 func validateRequest(request v1.Request, grants []string, init v1.Data) error {
 	payload := request.Payload

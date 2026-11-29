@@ -75,7 +75,7 @@ func (p settingsPage) id() string {
 
 func normalizeSettingsPageID(id string) string {
 	switch id {
-	case gioui.PageAppearance, gioui.PageDesktop, gioui.PageCommands, gioui.PagePlugins:
+	case gioui.PageCards, gioui.PageAppearance, gioui.PageDesktop, gioui.PageCommands, gioui.PagePlugins:
 		return id
 	default:
 		return gioui.PageGeneral
