@@ -55,6 +55,97 @@ try {
     $runner = Join-Path $stage 'QuailCrateNative.exe'
     if (-not $VerifyOnly) {
         Copy-Item -LiteralPath (Join-Path $root 'plugins') -Destination $stage -Recurse
+        $stagedSeedsConfig = Join-Path $stage 'plugins/seeds.json'
+        if (Test-Path -LiteralPath $stagedSeedsConfig) {
+            Remove-Item -LiteralPath $stagedSeedsConfig -Force
+        }
+        $seedsConfigPath = Join-Path $root 'plugins/seeds.json'
+        if (Test-Path -LiteralPath $seedsConfigPath) {
+            $seedManifest = Get-Content -LiteralPath $seedsConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($seedManifest.schemaVersion -ne 1) {
+                throw "Unsupported plugins/seeds.json schemaVersion: $($seedManifest.schemaVersion)"
+            }
+            if ($seedManifest.seeds -and $seedManifest.seeds.Count -gt 0) {
+                $seedCacheDir = Join-Path $build 'seed-cache'
+                $stageSeedsDir = Join-Path $stage 'seeds'
+                New-Item -Type Directory -Force -Path $seedCacheDir, $stageSeedsDir | Out-Null
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                $stagedSeeds = @()
+                foreach ($seed in $seedManifest.seeds) {
+                    $seedId = [string]$seed.id
+                    $seedRepo = [string]$seed.repo
+                    $seedTag = [string]$seed.tag
+                    $seedAsset = [string]$seed.asset
+                    $seedHash = ([string]$seed.sha256).Trim().ToLowerInvariant()
+                    if (-not $seedId -or $seedId -eq 'quailcrate' -or $seedId.StartsWith('quailcrate.') -or $seedId -match '[/\\:*?"<>|]') {
+                        throw "Invalid seed plugin id: $seedId"
+                    }
+                    if ($seedRepo -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$') {
+                        throw "Invalid seed plugin repo for ${seedId}: $seedRepo"
+                    }
+                    if (-not $seedTag -or -not $seedAsset -or $seedHash -notmatch '^[0-9a-f]{64}$') {
+                        throw "Invalid seed plugin release metadata for ${seedId}."
+                    }
+                    $safeTag = $seedTag -replace '[^A-Za-z0-9._-]', '_'
+                    $cachedZip = Join-Path $seedCacheDir "$seedId-$safeTag-$($seedHash.Substring(0, 16)).zip"
+                    $cacheHit = $false
+                    if (Test-Path -LiteralPath $cachedZip -PathType Leaf) {
+                        $existingHash = (Get-FileHash -LiteralPath $cachedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+                        if ($existingHash -eq $seedHash) {
+                            $cacheHit = $true
+                        } else {
+                            Remove-Item -LiteralPath $cachedZip -Force
+                        }
+                    }
+                    if (-not $cacheHit) {
+                        $downloadUrl = "https://github.com/$seedRepo/releases/download/$seedTag/$seedAsset"
+                        $tempZip = "$cachedZip.tmp-" + [guid]::NewGuid().ToString('N')
+                        try {
+                            Write-Output "Downloading seed plugin $seedId ($seedTag) from $downloadUrl"
+                            $downloaded = $false
+                            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                                try {
+                                    if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
+                                    if ($PSVersionTable.PSVersion.Major -lt 6) {
+                                        Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip -UseBasicParsing
+                                    } else {
+                                        Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip
+                                    }
+                                    $downloaded = $true
+                                    break
+                                } catch {
+                                    if ($attempt -eq 3) { throw }
+                                    Write-Warning "Seed download attempt $attempt failed for ${seedId}: $($_.Exception.Message); retrying..."
+                                    Start-Sleep -Seconds (2 * $attempt)
+                                }
+                            }
+                            if (-not $downloaded) { throw "Failed to download seed plugin $seedId ($seedTag)." }
+                            $actualHash = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256).Hash.ToLowerInvariant()
+                            if ($actualHash -ne $seedHash) {
+                                throw "SHA-256 mismatch for seed $seedId ($seedTag): got $actualHash, expected $seedHash"
+                            }
+                            Move-Item -LiteralPath $tempZip -Destination $cachedZip -Force
+                        } finally {
+                            if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
+                        }
+                    }
+                    Copy-Item -LiteralPath $cachedZip -Destination (Join-Path $stageSeedsDir "$seedId.zip") -Force
+                    $stagedSeeds += [ordered]@{
+                        id             = $seedId
+                        repo           = $seedRepo
+                        tag            = $seedTag
+                        asset          = $seedAsset
+                        sha256         = $seedHash
+                        defaultEnabled = [bool]$seed.defaultEnabled
+                    }
+                }
+                $indexJson = [ordered]@{
+                    schemaVersion = 1
+                    seeds         = @($stagedSeeds)
+                } | ConvertTo-Json -Depth 4
+                [IO.File]::WriteAllText((Join-Path $stageSeedsDir 'index.json'), $indexJson + "`n", [Text.UTF8Encoding]::new($false))
+            }
+        }
         Copy-Item -LiteralPath (Join-Path $root 'pluginapi') -Destination $stage -Recurse
         Copy-Item -LiteralPath (Join-Path $root 'examples') -Destination $stage -Recurse
         Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $stage

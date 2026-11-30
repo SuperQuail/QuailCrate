@@ -21,8 +21,8 @@ import (
 )
 
 type pluginInstallStatus struct {
-	busy, uninstalling, failed bool
-	english, chinese           string
+	busy, uninstalling, updating, checking, failed bool
+	english, chinese                               string
 }
 
 var (
@@ -37,13 +37,21 @@ var (
 )
 
 func (h *Host) beginPluginChange(uninstalling bool) bool {
+	return h.beginPluginChangeMode(uninstalling, false)
+}
+
+func (h *Host) beginPluginChangeMode(uninstalling, updating bool) bool {
 	h.mu.Lock()
 	if h.pluginInstall.busy || h.ctx.Err() != nil {
 		h.mu.Unlock()
 		return false
 	}
-	h.pluginInstall = pluginInstallStatus{busy: true, uninstalling: uninstalling}
+	cancel := h.pluginCheckCancel
+	h.pluginInstall = pluginInstallStatus{busy: true, uninstalling: uninstalling, updating: updating}
 	h.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	h.publish()
 	return true
 }
@@ -88,11 +96,17 @@ func (h *Host) PromptInstallFromGitHub() {
 }
 
 func (h *Host) installPluginFromGitHub(raw string) {
+	h.cancelActivePluginCheck()
+	h.pluginCheckMu.Lock()
+	h.pluginCheckMu.Unlock()
 	h.publishPluginChange(pluginInstallStatus{busy: true,
 		english: "Downloading and verifying the plugin from GitHub…",
 		chinese: "正在从 GitHub 下载并校验插件…",
 	})
-	installer := plugininstall.Installer{CacheDir: h.cacheDir, HostVersion: h.releaseVersion, Logger: h.log}
+	h.mu.Lock()
+	client := h.pluginHTTPClient
+	h.mu.Unlock()
+	installer := plugininstall.Installer{CacheDir: h.cacheDir, HostVersion: h.releaseVersion, Client: client, Logger: h.log}
 	staged, err := installer.Stage(h.ctx, raw)
 	if err != nil {
 		h.pluginChangeResult(err, "", "")
@@ -156,15 +170,24 @@ func (h *Host) commitPluginInstall(staged plugininstall.StagedPlugin) error {
 		return err
 	}
 	defer h.scanLocked()
+	opts := store.InstallCommitOptions{Fresh: old.Dir == ""}
+	if staged.Official && m.Runtime == "dll" {
+		opts.TrustDigest = staged.Package.NativeDigest
+		opts.TrustedAt = time.Now().Unix()
+	}
+	return h.commitStagedPackageLocked(staged, target, legacy, opts)
+}
+
+func (h *Host) commitStagedPackageLocked(staged plugininstall.StagedPlugin, target, legacy string, opts store.InstallCommitOptions) error {
+	m := staged.Package.Manifest
+	now := time.Now().Unix()
 	meta := store.InstalledPlugin{
 		ID: m.ID, SourceURL: staged.Source.URL, RepoOwner: staged.Source.Owner, RepoName: staged.Source.Repo,
-		RefOrTag: staged.RefOrTag, AssetName: staged.AssetName, InstalledVersion: m.Version, InstalledAt: time.Now().Unix(),
+		RefOrTag: staged.RefOrTag, AssetName: staged.AssetName, InstalledVersion: m.Version, InstalledAt: now,
+		Official: staged.Official,
 	}
 	save := func() error {
-		if old.Dir == "" {
-			return h.db.SetNewInstalledPlugin(h.ctx, meta)
-		}
-		return h.db.SetInstalledPlugin(h.ctx, meta)
+		return h.db.CommitInstalledPlugin(h.ctx, meta, opts)
 	}
 	install := func() error { return plugininstall.CommitSwap(target, staged.Package.Dir, save) }
 	if legacy != "" {
@@ -177,6 +200,9 @@ func (h *Host) UninstallPlugin(id string) {
 	if !h.beginPluginChange(true) {
 		return
 	}
+	h.cancelActivePluginCheck()
+	h.pluginCheckMu.Lock()
+	h.pluginCheckMu.Unlock()
 	pkg, err := h.uninstallPlugin(id)
 	m := pkg.Manifest
 	h.pluginChangeResult(err, "Uninstalled "+m.DisplayName("en-US")+".", "已卸载 "+m.DisplayName("zh-CN")+"。")

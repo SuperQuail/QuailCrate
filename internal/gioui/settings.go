@@ -51,8 +51,9 @@ type SettingsView struct {
 	goPluginsButton                widget.Clickable
 	winMin, winMax, winClose       widget.Clickable
 	languages                      [3]widget.Clickable
-	apply, edit, rescan, directory widget.Clickable
-	installPlugin                  widget.Clickable
+	apply, edit, rescan, directory        widget.Clickable
+	installPlugin                         widget.Clickable
+	checkPluginUpdates, updateAllPlugins  widget.Clickable
 	generalList                    widget.List
 	autostartToggle                widget.Clickable
 	autostartRetry                 widget.Clickable
@@ -100,9 +101,9 @@ type SettingsView struct {
 }
 
 type settingsPluginButtons struct {
-	toggle, copy, permToggle widget.Clickable
-	homepage, uninstall      widget.Clickable
-	revoke                   map[string]*widget.Clickable
+	toggle, copy, permToggle  widget.Clickable
+	homepage, update, uninstall widget.Clickable
+	revoke                    map[string]*widget.Clickable
 }
 
 func NewSettingsView() *SettingsView    { return &SettingsView{page: generalPage} }
@@ -554,8 +555,21 @@ func (f settingsFrame) sidebarBody(gtx layout.Context) {
 				x = (bw - p(18)) / 2
 			}
 			settingsIcon(gtx, image.Rect(x, (bh-p(18))/2, x+p(18), (bh+p(18))/2), section.Icon, c)
+			updateCount := 0
+			if section.ID == PagePlugins {
+				updateCount = f.model.PluginInstall.UpdateCount
+			}
 			if bw >= p(64) {
-				f.label(gtx, image.Rect(p(40), 0, bw-p(4), bh), title, 13.5, weight, c, layout.W)
+				titleRight := bw - p(4)
+				if updateCount > 0 {
+					badge := image.Rect(bw-p(28), (bh-p(18))/2, bw-p(8), (bh+p(18))/2)
+					settingsFill(gtx, badge, f.radius(5), f.p.Selected)
+					f.monoLabel(gtx, badge, fmt.Sprintf("%d", updateCount), 10, font.Bold, f.p.Accent, layout.Center)
+					titleRight = max(p(40), badge.Min.X-p(4))
+				}
+				f.label(gtx, image.Rect(p(40), 0, titleRight, bh), title, 13.5, weight, c, layout.W)
+			} else if updateCount > 0 {
+				settingsFill(gtx, image.Rect(x+p(15), (bh-p(18))/2-p(1), x+p(21), (bh-p(18))/2+p(5)), 3, f.p.Accent)
 			}
 		})
 		y += p(40)
@@ -690,24 +704,28 @@ func (f settingsFrame) content(gtx layout.Context) {
 	if h < p(550) {
 		shift = p(14)
 	}
-	f.label(gtx, image.Rect(pad, p(16)-shift, w-pad, p(62)-shift), title, 28, font.Bold, f.p.Text, layout.W)
-	subRight := w - pad
-	hasPlugins := f.page == pluginsPage && section == nil
+	isPlugins := f.page == pluginsPage && section == nil
 	if section != nil {
 		for _, card := range section.Cards {
 			if card.Type == "plugins" {
-				hasPlugins = true
+				isPlugins = true
 				break
 			}
 		}
 	}
-	if hasPlugins && w-pad*2 >= p(420) {
-		subRight = w - pad - p(114)
-		f.runningBadge(gtx, image.Rect(w-pad-p(106), p(56)-shift, w-pad, p(82)-shift))
+	headerRight := w - pad
+	if isPlugins {
+		f.handlePluginToolbarInput(gtx)
+		headerRight = f.pluginsHeaderActions(gtx, pad, shift)
 	}
-	f.label(gtx, image.Rect(pad, p(58)-shift, subRight, p(84)-shift), subtitle, 12.5, font.Normal, f.p.Secondary, layout.W)
+	f.label(gtx, image.Rect(pad, p(16)-shift, max(pad+p(60), headerRight), p(62)-shift), title, 28, font.Bold, f.p.Text, layout.W)
+	f.label(gtx, image.Rect(pad, p(58)-shift, max(pad+p(60), headerRight), p(84)-shift), subtitle, 12.5, font.Normal, f.p.Secondary, layout.W)
 	bodyTop := p(94) - shift
 	if section != nil {
+		if len(section.Cards) == 1 && section.Cards[0].Type == "plugins" {
+			settingsArea(gtx, image.Rect(0, bodyTop, w, h), f.pluginsPage)
+			return
+		}
 		settingsArea(gtx, image.Rect(0, bodyTop, w, h), func(gtx layout.Context) {
 			f.declaredCards(gtx, *section)
 		})
@@ -721,6 +739,10 @@ func (f settingsFrame) content(gtx layout.Context) {
 		settingsArea(gtx, image.Rect(0, bodyTop, w, h), f.appearance)
 		return
 	}
+	if f.page == pluginsPage {
+		settingsArea(gtx, image.Rect(0, bodyTop, w, h), f.pluginsPage)
+		return
+	}
 	settingsArea(gtx, image.Rect(pad, bodyTop, w-pad, h-p(12)), func(gtx layout.Context) {
 		switch f.page {
 		case cardsPage:
@@ -729,8 +751,6 @@ func (f settingsFrame) content(gtx layout.Context) {
 			f.desktop(gtx)
 		case commandsPage:
 			f.commands(gtx)
-		case pluginsPage:
-			f.plugins(gtx)
 		}
 	})
 }

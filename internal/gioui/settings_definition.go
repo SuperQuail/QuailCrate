@@ -86,9 +86,14 @@ func (f settingsFrame) declaredCards(gtx layout.Context, section v2.SettingsSect
 					cardH = p(138)
 				}
 			case "cards":
-				usable := max(p(120), height)
+				usable := max(p(120), height-p(24))
 				settingsArea(gtx, image.Rect(0, 0, w, usable), func(gtx layout.Context) {
 					cardH = f.cards(gtx)
+				})
+			case "plugins":
+				usable := max(p(120), height-p(24))
+				settingsArea(gtx, image.Rect(0, 0, w, usable), func(gtx layout.Context) {
+					cardH = f.plugins(gtx)
 				})
 			case "commands":
 				usable := max(p(120), height)
@@ -97,22 +102,13 @@ func (f settingsFrame) declaredCards(gtx layout.Context, section v2.SettingsSect
 				if len(f.model.Commands) == 0 {
 					cardH = min(usable, p(156))
 				}
-			case "target", "plugins":
-				// These composites start with their interactive content. Give their
-				// plugin-supplied heading a separate row.
+			case "target":
+				// Give the plugin-supplied target heading its own row above the selector.
 				titleH := p(30)
 				f.label(gtx, image.Rect(0, 0, w, titleH), card.Title, 15, font.SemiBold, f.p.Text, layout.W)
-				usable := max(p(120), height-titleH)
-				switch card.Type {
-				case "target":
-					var d layout.Dimensions
-					settingsArea(gtx, image.Rect(0, titleH, w, titleH+p(240)), func(gtx layout.Context) { d = f.appearanceCard(gtx, card.Type) })
-					cardH = titleH + d.Size.Y
-				case "plugins":
-					settingsArea(gtx, image.Rect(0, titleH, w, titleH+usable), func(gtx layout.Context) {
-						cardH = titleH + f.plugins(gtx)
-					})
-				}
+				var d layout.Dimensions
+				settingsArea(gtx, image.Rect(0, titleH, w, titleH+p(240)), func(gtx layout.Context) { d = f.appearanceCard(gtx, card.Type) })
+				cardH = titleH + d.Size.Y
 			default:
 				return f.appearanceCard(gtx, card.Type)
 			}
