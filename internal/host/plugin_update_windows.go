@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	pluginUpdateCheckSetting = "plugins.lastAutomaticUpdateCheck"
-	defaultPluginCheckEvery  = 24 * time.Hour
+	pluginUpdateCheckSetting  = "plugins.lastAutomaticUpdateCheck"
+	defaultPluginCheckEvery   = 24 * time.Hour
+	defaultPluginStartupDelay = 45 * time.Second
 )
 
 type stagedUpdateCandidate struct {
@@ -57,6 +59,20 @@ func (h *Host) cancelActivePluginCheck() {
 }
 
 func (h *Host) pluginUpdateLoop() {
+	startupDelay := defaultPluginStartupDelay
+	if h.pluginCheckEvery > 0 && h.pluginCheckEvery < startupDelay {
+		startupDelay = h.pluginCheckEvery
+	}
+	delayTimer := time.NewTimer(startupDelay)
+	select {
+	case <-h.ctx.Done():
+		delayTimer.Stop()
+		return
+	case <-delayTimer.C:
+	case <-h.pluginCheckWake:
+		delayTimer.Stop()
+	}
+
 	var lastAuto time.Time
 	if stamp, err := h.db.Setting(h.ctx, pluginUpdateCheckSetting, ""); err == nil && stamp != "" {
 		lastAuto, _ = time.Parse(time.RFC3339Nano, stamp)
@@ -256,6 +272,13 @@ func (h *Host) checkPluginUpdates(manual bool) {
 		return
 	}
 	if succeeded == 0 && firstErr != nil {
+		var installErr *plugininstall.Error
+		if errors.As(firstErr, &installErr) && installErr.Code == plugininstall.ErrorRateLimit {
+			h.setPluginBanner(true,
+				"GitHub’s API rate limit was reached. Please try again later.",
+				"GitHub 接口请求受限，请稍后再试。")
+			return
+		}
 		h.setPluginBanner(true, pluginChangeError(firstErr, "en-US"), pluginChangeError(firstErr, "zh-CN"))
 		return
 	}

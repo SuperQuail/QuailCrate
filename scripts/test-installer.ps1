@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param()
+param([switch]$ExpectSeeds)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -173,6 +173,18 @@ try {
 $requiredFiles = @('QuailCrate.exe', 'QuailCrateNative.exe', 'QuailCrateUpdate.exe',
     'plugins\calendar\plugin.lua', 'plugins\desktop-groups\plugin.lua', 'plugins\workbench\plugin.lua',
     'plugins\launcher\plugin.lua', 'pluginapi\v1\quailcrate_plugin.h', 'examples\lua-widget\manifest.json')
+if ($ExpectSeeds) {
+    $seedsConfigPath = Join-Path $root 'plugins/seeds.json'
+    if (Test-Path -LiteralPath $seedsConfigPath) {
+        $seedManifest = Get-Content -LiteralPath $seedsConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($seedManifest.seeds -and $seedManifest.seeds.Count -gt 0) {
+            $requiredFiles += 'seeds\index.json'
+            foreach ($seed in $seedManifest.seeds) {
+                $requiredFiles += "seeds\$($seed.id).zip"
+            }
+        }
+    }
+}
 foreach ($required in $requiredFiles) {
     if (-not $expected.ContainsKey($required)) { throw "Missing release ZIP entry: $required" }
 }

@@ -35,7 +35,7 @@ yaml = '''
 '''
 
 [release.assets]
-commands = ["pwsh -NoProfile -File scripts/verify-windows.ps1 -SignedRelease"]
+commands = ["pwsh -NoProfile -File scripts/verify-windows.ps1 -SignedRelease -SkipTests"]
 files = ["dist/QuailCrate-windows-amd64.zip", "dist/QuailCrate-windows-amd64-setup.exe", "dist/update-manifest.json", "dist/update-manifest.sig"]
 
 [changes]

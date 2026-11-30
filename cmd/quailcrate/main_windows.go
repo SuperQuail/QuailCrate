@@ -27,16 +27,18 @@ var releaseUpdateHelperSHA256 string
 type loginStartup struct {
 	enabled    bool
 	workingDir string
+	seedsDir   string
 }
 
 func main() {
 	dataDir := flag.String("data-dir", "", "override the application data directory")
 	bundle := flag.String("bundle", "", "override the bundled plugin directory for development")
+	seeds := flag.String("seeds", "", "override the prepackaged plugin seeds directory for development")
 	trace := flag.Bool("trace", false, "log diagnostic timing")
 	startup := flag.Bool("startup", false, "launch from the Windows sign-in entry")
 	startupWorkDir := flag.String("startup-workdir", "", "working directory recorded for a sign-in launch")
 	flag.Parse()
-	if err := run(*dataDir, *bundle, *trace, loginStartup{enabled: *startup, workingDir: *startupWorkDir}); err != nil {
+	if err := run(*dataDir, *bundle, *trace, loginStartup{enabled: *startup, workingDir: *startupWorkDir, seedsDir: *seeds}); err != nil {
 		message := diagnostic.English(err)
 		fmt.Fprintln(os.Stderr, message)
 		if !*startup {
@@ -153,8 +155,12 @@ func run(dataDir, bundle string, trace bool, startup loginStartup) error {
 	}
 	logger.Info("starting QuailCrate", "bundle", bundle, "dataDir", base)
 	app := host.New(db, logger, bundle, filepath.Join(base, "user-plugins"), &catalog)
-	if !customBundle && source == nil {
+	if startup.seedsDir != "" {
+		app.ConfigureSeeds(startup.seedsDir)
+	} else if !customBundle && source == nil {
 		app.ConfigureSeeds(filepath.Join(filepath.Dir(executable), "seeds"))
+	}
+	if !customBundle && source == nil {
 		if strings.EqualFold(filepath.Base(executable), update.AppName) {
 			if info, err := os.Stat(bundle); err == nil && info.IsDir() {
 				app.ConfigureAutostart(executable, cwd, base)

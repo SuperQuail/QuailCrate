@@ -164,9 +164,9 @@ flowchart TD
 - `github.go`：升级 Release 列表解析（支持预发布通道与 `ETag` 条件请求），新增 `CheckUpdate(ctx, client, InstalledSource) (UpdateCandidate, error)`（同时覆盖 Release 通道与 `raw.githubusercontent.com` 分支 `manifest.json` 通道，且将 `raw.githubusercontent.com` 加入只读主机白名单）。
 - `seed.go`（新建）：解析 `seeds/index.json`、校验种子 `.zip` SHA-256 并安全解压预检。
 
-### 6.3 `scripts/build.ps1` & `plugins/seeds.json`
-- 新增 `plugins/seeds.json`（初始为空列表 `"seeds": []`，随时可填入 `SuperQuail/quailcrate-music` 等官方插件版本与固定 SHA-256）；
-- `scripts/build.ps1` 增加种子缓存下载、SHA-256 强校验与 `$stage/seeds/` 打包逻辑。
+### 6.3 `scripts/build.ps1`、`scripts/update-seeds.ps1` & `plugins/seeds.json`
+- `plugins/seeds.json`：维护随包预装官方插件清单（如 `superquail.diskstat`）及固定 SHA-256；支持通过 `scripts/update-seeds.ps1` 一键从 GitHub Release 同步最新版本与哈希。
+- `scripts/build.ps1`：所有模式下离线校验 `plugins/seeds.json` 结构，先跑测试再打包；通过 `-WithSeeds`（`-SignedRelease` 自动启用）按需从 `build/seed-cache` / GitHub 组装 `$stage/seeds/`，日常代码 PR 默认不联网拉取远端种子。
 
 ### 6.4 `internal/host`
 - `seed_windows.go`（新建）：启动期 `reconcileSeeds()` 幂等释放与升级逻辑；
