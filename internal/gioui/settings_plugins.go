@@ -13,50 +13,38 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"quailcrate/internal/theme"
 )
 
-func (f settingsFrame) runningBadge(gtx layout.Context, r image.Rectangle) {
-	n := 0
-	for _, plugin := range f.model.Plugins {
-		if plugin.State == "running" {
-			n++
-		}
-	}
-	badgeR := f.radius(7)
-	settingsFill(gtx, r, badgeR, f.p.Selected)
-	settingsStroke(gtx, r, badgeR, 1, theme.WithAlpha(f.p.Accent, 100))
-	p := gtx.Dp
-	mid := (r.Min.Y + r.Max.Y) / 2
-	ink := f.p.Accent
-	if f.model.HighContrast {
-		ink = f.p.OnAccent
-	}
-	settingsFill(gtx, image.Rect(r.Min.X+p(9), mid-p(3), r.Min.X+p(15), mid+p(3)), 3, ink)
-	f.monoLabel(gtx, image.Rect(r.Min.X+p(18), r.Min.Y, r.Max.X-p(3), r.Max.Y), fmt.Sprintf(f.tr("%d 运行中", "%d ONLINE"), n), 11, font.Medium, ink, layout.Center)
+type pluginListEntryKind uint8
+
+const (
+	pluginEntryRow pluginListEntryKind = iota
+	pluginEntryCompactToolbar
+	pluginEntryBanner
+	pluginEntryGroupHeader
+	pluginEntryEmpty
+)
+
+type pluginListEntry struct {
+	kind         pluginListEntryKind
+	title        string
+	rightNote    string
+	topGap       int
+	pluginIndex  int
+	firstInGroup bool
+	lastInGroup  bool
 }
 
-type settingsColumns struct {
-	perms, runtime, status, toggle int
-	compact                        bool
+func (f settingsFrame) isPluginsHeaderWide(innerW int, gtx layout.Context) bool {
+	return innerW >= gtx.Dp(540)
 }
 
-func tableColumns(gtx layout.Context) settingsColumns {
-	p, w := gtx.Dp, gtx.Constraints.Max.X
-	if w < p(440) {
-		return settingsColumns{toggle: w - p(60), compact: true}
-	}
-	permsWidth, runtimeWidth, statusWidth := p(96), p(58), p(94)
-	if w < p(660) {
-		permsWidth, runtimeWidth, statusWidth = p(82), p(50), p(76)
-	}
-	toggle := w - p(64)
-	status := toggle - statusWidth
-	runtime := status - runtimeWidth
-	perms := runtime - permsWidth
-	return settingsColumns{perms: perms, runtime: runtime, status: status, toggle: toggle}
+func (f settingsFrame) isPluginsCompact(gtx layout.Context) bool {
+	return gtx.Constraints.Max.X < gtx.Dp(480)
 }
 
 func (f settingsFrame) list(gtx layout.Context, list *widget.List, count int, element layout.ListElement) {
@@ -84,8 +72,7 @@ func (f settingsFrame) list(gtx layout.Context, list *widget.List, count int, el
 	style.Layout(gtx, count, element)
 }
 
-func (f settingsFrame) plugins(gtx layout.Context) int {
-	p, w, h := gtx.Dp, gtx.Constraints.Max.X, gtx.Constraints.Max.Y
+func (f settingsFrame) handlePluginToolbarInput(gtx layout.Context) {
 	install := f.model.PluginInstall
 	if f.rescan.Clicked(gtx) {
 		f.emit(SettingsAction{Kind: Rescan})
@@ -93,16 +80,20 @@ func (f settingsFrame) plugins(gtx layout.Context) int {
 	if f.directory.Clicked(gtx) {
 		f.emit(SettingsAction{Kind: OpenPluginDir})
 	}
-	if f.checkPluginUpdates.Clicked(gtx) && !install.Busy && !install.CheckingUpdates {
+	showUpdateAll := install.UpdateCount > 0
+	checkClicked := f.checkPluginUpdates.Clicked(gtx)
+	updateAllClicked := f.updateAllPlugins.Clicked(gtx)
+	if showUpdateAll {
+		if updateAllClicked && !install.Busy {
+			f.emit(SettingsAction{Kind: UpdateAllPlugins})
+		}
+	} else if checkClicked && !install.Busy && !install.CheckingUpdates {
 		f.emit(SettingsAction{Kind: CheckPluginUpdates})
-	}
-	if f.updateAllPlugins.Clicked(gtx) && install.UpdateCount > 0 && !install.Busy {
-		f.emit(SettingsAction{Kind: UpdateAllPlugins})
 	}
 	if f.installPlugin.Clicked(gtx) && !install.Busy {
 		f.emit(SettingsAction{Kind: InstallPluginFromGitHub})
 	}
-	// Process permission drawer toggles before measuring row & table heights so the
+	// Process permission drawer toggles before measuring row heights so the
 	// expanded drawer never overlaps subsequent rows on the click frame.
 	for _, plugin := range f.model.Plugins {
 		if btns := f.pluginButtons[plugin.ID]; btns != nil && len(plugin.RequestedPermissions) > 0 && btns.permToggle.Clicked(gtx) {
@@ -113,10 +104,217 @@ func (f settingsFrame) plugins(gtx layout.Context) int {
 			}
 		}
 	}
+}
+
+func (f settingsFrame) pluginActionSpecs(gtx layout.Context) (
+	actionClk *widget.Clickable, actionLabel string, actionPrimary, actionDisabled bool, actionWidth int,
+	installTitle, installDesc string, installPrimary, installDisabled, showPlus bool, installWidth int,
+) {
+	p := gtx.Dp
+	install := f.model.PluginInstall
+	zh := strings.HasPrefix(f.model.Locale, "zh")
+	showUpdateAll := install.UpdateCount > 0
+
+	actionWidth = p(90)
+	if !zh {
+		actionWidth = p(116)
+	}
+	if showUpdateAll {
+		actionClk = &f.updateAllPlugins
+		actionLabel = fmt.Sprintf(f.tr("全部更新 (%d)", "Update all (%d)"), install.UpdateCount)
+		if install.Busy && install.Updating {
+			actionLabel = f.tr("正在更新…", "Updating…")
+		}
+		actionPrimary = true
+		actionDisabled = install.Busy
+		actionWidth = p(110)
+		if !zh {
+			actionWidth = p(124)
+		}
+	} else {
+		actionClk = &f.checkPluginUpdates
+		actionLabel = f.tr("检查更新", "Check updates")
+		if install.CheckingUpdates {
+			actionLabel = f.tr("检查中…", "Checking…")
+		}
+		actionPrimary = false
+		actionDisabled = install.Busy || install.CheckingUpdates
+	}
+
+	installDesc = f.tr("从 GitHub 安装…", "Install from GitHub…")
+	installTitle = f.tr("从 GitHub 安装", "Install from GitHub")
+	installBusy := install.Busy && !install.Uninstalling && !install.Updating
+	if installBusy {
+		installDesc = f.tr("正在安装…", "Installing…")
+		installTitle = installDesc
+	}
+	installPrimary = !showUpdateAll
+	installDisabled = install.Busy
+	showPlus = !installBusy
+	installWidth = p(144)
+	if !zh {
+		installWidth = p(168)
+	}
+	return
+}
+
+// pluginsHeaderActions renders global plugin actions aligned with the page title
+// and returns the x limit available to the left-side title and subtitle.
+func (f settingsFrame) pluginsHeaderActions(gtx layout.Context, pad, shift int) int {
+	p, w := gtx.Dp, gtx.Constraints.Max.X
+	innerW := max(0, w-2*pad)
+	rescanDesc := f.tr("重新扫描", "Rescan")
+	dirDesc := f.tr("打开插件目录", "Open plugins folder")
+
+	midY := p(48) - shift
+	btnH := p(32)
+	btnY := midY - btnH/2
+	right := w - pad
+
+	if f.isPluginsHeaderWide(innerW, gtx) {
+		actClk, actLabel, actPrimary, actDisabled, actW, instTitle, instDesc, instPrimary, instDisabled, showPlus, instW := f.pluginActionSpecs(gtx)
+
+		instRect := image.Rect(right-instW, btnY, right, btnY+btnH)
+		f.pluginInstallButton(gtx, instRect, &f.installPlugin, instTitle, instDesc, instPrimary, instDisabled, showPlus)
+		right = instRect.Min.X - p(8)
+
+		actRect := image.Rect(right-actW, btnY, right, btnY+btnH)
+		f.textButtonWithDescription(gtx, actRect, actClk, actLabel, actLabel, actPrimary, actDisabled)
+		right = actRect.Min.X - p(10)
+
+		iconSize := p(32)
+		dirRect := image.Rect(right-iconSize, btnY, right, btnY+iconSize)
+		f.pluginIconButton(gtx, dirRect, &f.directory, "open-folder", dirDesc, false)
+		right = dirRect.Min.X - p(6)
+
+		rescanRect := image.Rect(right-iconSize, btnY, right, btnY+iconSize)
+		f.pluginIconButton(gtx, rescanRect, &f.rescan, "refresh", rescanDesc, false)
+
+		hoverHint := ""
+		if f.rescan.Hovered() {
+			hoverHint = rescanDesc
+		} else if f.directory.Hovered() {
+			hoverHint = dirDesc
+		}
+		if hoverHint != "" {
+			hintTop := btnY + btnH + p(3)
+			f.label(gtx, image.Rect(rescanRect.Min.X-p(24), hintTop, dirRect.Max.X+p(24), hintTop+p(16)), hoverHint, 11, font.Normal, f.p.Secondary, layout.Center)
+		}
+		return rescanRect.Min.X - p(16)
+	}
+
+	// On narrow windows, keep only the two compact icon utilities in the header;
+	// the two primary text buttons render as a full-width strip above the cards.
+	iconSize := p(30)
+	iconY := midY - iconSize/2
+	dirRect := image.Rect(right-iconSize, iconY, right, iconY+iconSize)
+	rescanRect := image.Rect(dirRect.Min.X-p(6)-iconSize, iconY, dirRect.Min.X-p(6), iconY+iconSize)
+	f.pluginIconButton(gtx, rescanRect, &f.rescan, "refresh", rescanDesc, false)
+	f.pluginIconButton(gtx, dirRect, &f.directory, "open-folder", dirDesc, false)
+	return rescanRect.Min.X - p(12)
+}
+
+// pluginsPage renders the full-page scrollable plugins view with flush window-edge scrollbar.
+func (f settingsFrame) pluginsPage(gtx layout.Context) {
+	pad := f.contentPadding(gtx)
+	innerW := max(0, gtx.Constraints.Max.X-2*pad)
+	needCompactToolbar := !f.isPluginsHeaderWide(innerW, gtx)
+	f.pluginsBody(gtx, pad, needCompactToolbar)
+}
+
+// plugins preserves compatibility when embedded inside a multi-card custom settings section.
+func (f settingsFrame) plugins(gtx layout.Context) int {
+	needCompactToolbar := !f.isPluginsHeaderWide(gtx.Constraints.Max.X, gtx)
+	return f.pluginsBody(gtx, 0, needCompactToolbar)
+}
+
+func (f settingsFrame) buildPluginEntries(gtx layout.Context, needCompactToolbar, hasBanner bool) []pluginListEntry {
+	p := gtx.Dp
+	var entries []pluginListEntry
+	if needCompactToolbar {
+		entries = append(entries, pluginListEntry{kind: pluginEntryCompactToolbar})
+	}
+	if hasBanner {
+		entries = append(entries, pluginListEntry{kind: pluginEntryBanner})
+	}
+	if len(f.model.Plugins) == 0 {
+		entries = append(entries, pluginListEntry{kind: pluginEntryEmpty})
+		return entries
+	}
+
+	var installed, bundled []int
+	installedRunning, bundledRunning := 0, 0
+	for i, plugin := range f.model.Plugins {
+		if plugin.Bundled {
+			bundled = append(bundled, i)
+			if plugin.State == "running" {
+				bundledRunning++
+			}
+		} else {
+			installed = append(installed, i)
+			if plugin.State == "running" {
+				installedRunning++
+			}
+		}
+	}
+
+	if len(installed) > 0 && len(bundled) > 0 {
+		instRight := ""
+		if installedRunning > 0 {
+			instRight = fmt.Sprintf(f.tr("%d 运行中", "%d running"), installedRunning)
+		}
+		entries = append(entries, pluginListEntry{
+			kind:      pluginEntryGroupHeader,
+			title:     fmt.Sprintf(f.tr("已安装 · %d", "Installed · %d"), len(installed)),
+			rightNote: instRight,
+		})
+		for j, idx := range installed {
+			entries = append(entries, pluginListEntry{
+				kind:         pluginEntryRow,
+				pluginIndex:  idx,
+				firstInGroup: j == 0,
+				lastInGroup:  j == len(installed)-1,
+			})
+		}
+
+		bundRight := fmt.Sprintf(f.tr("%d 运行中", "%d running"), bundledRunning)
+		entries = append(entries, pluginListEntry{
+			kind:      pluginEntryGroupHeader,
+			title:     fmt.Sprintf(f.tr("内置组件 · %d", "Built-in · %d"), len(bundled)),
+			rightNote: bundRight,
+			topGap:    p(16),
+		})
+		for j, idx := range bundled {
+			entries = append(entries, pluginListEntry{
+				kind:         pluginEntryRow,
+				pluginIndex:  idx,
+				firstInGroup: j == 0,
+				lastInGroup:  j == len(bundled)-1,
+			})
+		}
+		return entries
+	}
+
+	for i := range f.model.Plugins {
+		entries = append(entries, pluginListEntry{
+			kind:         pluginEntryRow,
+			pluginIndex:  i,
+			firstInGroup: i == 0,
+			lastInGroup:  i == len(f.model.Plugins)-1,
+		})
+	}
+	return entries
+}
+
+func (f settingsFrame) pluginsBody(gtx layout.Context, pad int, needCompactToolbar bool) int {
+	p, h := gtx.Dp, gtx.Constraints.Max.Y
+	innerW := max(0, gtx.Constraints.Max.X-2*pad)
+	install := f.model.PluginInstall
+
 	var banner op.CallOp
 	var bannerHeight int
 	if install.Message != "" {
-		bannerText := material.Label(f.theme, 13, install.Message)
+		bannerText := material.Label(f.theme, 12.5, install.Message)
 		bannerText.Font.Typeface = f.typeface()
 		bannerText.MaxLines = max(1, min(4, h/3/max(1, gtx.Sp(18))))
 		bannerText.Color = f.p.Text
@@ -124,156 +322,274 @@ func (f settingsFrame) plugins(gtx layout.Context) int {
 			bannerText.Color = f.p.Warning
 		}
 		ctx := gtx
-		ctx.Constraints = layout.Constraints{Max: image.Pt(max(0, w-p(24)), h)}
+		ctx.Constraints = layout.Constraints{Max: image.Pt(max(0, innerW-p(44)), h)}
 		record := op.Record(gtx.Ops)
-		bannerHeight = bannerText.Layout(ctx).Size.Y + 2*p(8)
+		bannerHeight = bannerText.Layout(ctx).Size.Y + 2*p(10)
 		banner = record.Stop()
 	}
 
-	gap := p(8)
-	rescanWidth, directoryWidth, checkWidth, installWidth := p(88), p(142), p(118), p(156)
-	showUpdateAll := install.UpdateCount > 0
-	updateAllWidth := p(128)
-	topRowWidth := rescanWidth + directoryWidth + checkWidth + 2*gap
-	bottomRowWidth := installWidth
-	if showUpdateAll {
-		bottomRowWidth += updateAllWidth + gap
-	}
-	singleRowWidth := topRowWidth + gap + bottomRowWidth
-	wrapFooter := w < singleRowWidth
+	entries := f.buildPluginEntries(gtx, needCompactToolbar, bannerHeight > 0)
+	measureCtx := gtx
+	measureCtx.Constraints.Max.X = innerW
 
-	head, foot := p(35), p(50)
-	if wrapFooter {
-		foot = p(88)
+	totalH := 0
+	for i, entry := range entries {
+		totalH += f.pluginEntryHeight(measureCtx, entry, bannerHeight, i == len(entries)-1)
 	}
-	if bannerHeight > 0 {
-		foot += p(8) + bannerHeight
-	}
-	gutter := p(1)
-	dataHeight := 0
-	rowContext := gtx
-	rowContext.Constraints.Max.X -= 2 * gutter
-	for _, plugin := range f.model.Plugins {
-		dataHeight += f.pluginHeight(rowContext, plugin)
-	}
-	if len(f.model.Plugins) == 0 {
-		dataHeight = p(70)
-	}
-	tableHeight := max(0, min(h-foot, dataHeight+head+2*gutter))
-	if tableHeight > head {
-		r := image.Rect(0, 0, w, tableHeight)
-		f.box(gtx, r, 12, f.p.Surface)
-		rounded := clip.UniformRRect(r.Inset(gutter), p(f.radius(11))).Push(gtx.Ops)
-		settingsArea(gtx, image.Rect(gutter, gutter, w-gutter, gutter+head), f.tableHeader)
-		settingsArea(gtx, image.Rect(gutter, head+gutter, w-gutter, tableHeight-gutter), func(gtx layout.Context) {
-			if len(f.model.Plugins) == 0 {
-				f.label(gtx, settingsBounds(gtx), f.tr("尚未发现插件", "No plugins found"), 14, font.Normal, f.p.Secondary, layout.Center)
-				return
+
+	renderItem := func(gtx layout.Context, index int) layout.Dimensions {
+		entry := entries[index]
+		isFinal := index == len(entries)-1
+		itemH := f.pluginEntryHeight(gtx, entry, bannerHeight, isFinal)
+		bottomPad := 0
+		if isFinal {
+			bottomPad = p(14)
+		}
+		contentH := itemH - bottomPad
+		w := gtx.Constraints.Max.X
+
+		switch entry.kind {
+		case pluginEntryCompactToolbar:
+			settingsArea(gtx, image.Rect(0, 0, w, contentH), f.pluginsCompactActionRow)
+		case pluginEntryBanner:
+			boxR := image.Rect(0, 0, w, contentH-p(10))
+			bg := theme.Blend(f.p.Surface, f.p.Accent, 0.10)
+			stroke := theme.WithAlpha(f.p.Accent, 95)
+			dotInk := f.p.Accent
+			if install.IsError {
+				bg = f.p.WarningBg
+				stroke = theme.WithAlpha(f.p.Warning, 120)
+				dotInk = f.p.Warning
 			}
-			f.list(gtx, &f.pluginsList, len(f.model.Plugins), func(gtx layout.Context, index int) layout.Dimensions {
-				plugin := f.model.Plugins[index]
-				size := image.Pt(gtx.Constraints.Max.X, f.pluginHeight(gtx, plugin))
-				gtx.Constraints = layout.Exact(size)
-				f.pluginRow(gtx, plugin, index)
-				return layout.Dimensions{Size: size}
+			settingsFill(gtx, boxR, f.radius(10), bg)
+			settingsStroke(gtx, boxR, f.radius(10), 1, stroke)
+			midY := boxR.Dy() / 2
+			settingsFill(gtx, image.Rect(p(16), midY-p(3), p(22), midY+p(3)), 3, dotInk)
+			settingsArea(gtx, image.Rect(p(30), p(10), w-p(14), boxR.Max.Y-p(10)), func(gtx layout.Context) {
+				banner.Add(gtx.Ops)
 			})
-		})
-		rounded.Pop()
-	}
-	y := tableHeight + p(12)
-	if bannerHeight > 0 {
-		bg := f.p.Surface
-		if install.IsError {
-			bg = f.p.WarningBg
+		case pluginEntryGroupHeader:
+			hdrRect := image.Rect(0, entry.topGap, w, contentH)
+			f.pluginSectionLabel(gtx, hdrRect, entry.title, entry.rightNote)
+		case pluginEntryEmpty:
+			boxR := image.Rect(0, 0, w, contentH)
+			f.box(gtx, boxR, 12, f.p.Surface)
+			f.label(gtx, boxR, f.tr("尚未发现插件，可点击右上角从 GitHub 安装", "No plugins found — click Install from GitHub above"), 13.5, font.Normal, f.p.Secondary, layout.Center)
+		case pluginEntryRow:
+			plugin := f.model.Plugins[entry.pluginIndex]
+			rowSize := image.Pt(w, contentH)
+			rowCtx := gtx
+			rowCtx.Constraints = layout.Exact(rowSize)
+			f.pluginCardSlice(rowCtx, entry.firstInGroup, entry.lastInGroup)
+			f.pluginRow(rowCtx, plugin, !entry.firstInGroup)
 		}
-		f.box(gtx, image.Rect(0, y, w, y+bannerHeight), 7, bg)
-		settingsArea(gtx, image.Rect(p(12), y+p(8), w-p(12), y+bannerHeight-p(8)), func(gtx layout.Context) {
-			banner.Add(gtx.Ops)
-		})
-		y += bannerHeight + p(8)
+		return layout.Dimensions{Size: image.Pt(w, itemH)}
 	}
 
-	checkLabel := f.tr("检查更新", "Check updates")
-	if install.CheckingUpdates {
-		checkLabel = f.tr("检查中…", "Checking…")
-	}
-	installLabel := f.tr("从 GitHub 安装…", "Install from GitHub…")
-	if install.Busy && !install.Uninstalling && !install.Updating {
-		installLabel = f.tr("正在安装…", "Installing…")
-	}
-	updateAllLabel := fmt.Sprintf(f.tr("全部更新 (%d)", "Update all (%d)"), install.UpdateCount)
-	if install.Busy && install.Updating {
-		updateAllLabel = f.tr("正在更新…", "Updating…")
-	}
-
-	type footerBtn struct {
-		clk         *widget.Clickable
-		width       int
-		label, desc string
-		primary     bool
-		disabled    bool
-	}
-	row1 := []footerBtn{
-		{&f.rescan, rescanWidth, f.tr("重新扫描", "Rescan"), f.tr("重新扫描", "Rescan"), false, false},
-		{&f.directory, directoryWidth, f.tr("打开插件目录", "Open plugins folder"), f.tr("打开插件目录", "Open plugins folder"), false, false},
-		{&f.checkPluginUpdates, checkWidth, checkLabel, checkLabel, false, install.Busy || install.CheckingUpdates},
-	}
-	var row2 []footerBtn
-	if showUpdateAll {
-		row2 = append(row2, footerBtn{&f.updateAllPlugins, updateAllWidth, updateAllLabel, updateAllLabel, true, install.Busy})
-	}
-	row2 = append(row2, footerBtn{&f.installPlugin, installWidth, installLabel, installLabel, !showUpdateAll, install.Busy})
-
-	drawFooterRow := func(y int, btns []footerBtn) {
-		total := 0
-		for i, b := range btns {
-			if i > 0 {
-				total += gap
-			}
-			total += b.width
+	f.list(gtx, &f.pluginsList, len(entries), func(gtx layout.Context, index int) layout.Dimensions {
+		if pad > 0 {
+			return f.paddedCard(gtx, pad, func(gtx layout.Context) layout.Dimensions {
+				return renderItem(gtx, index)
+			})
 		}
-		scaleRatio := 1.0
-		if total > w && total > 0 {
-			scaleRatio = float64(max(0, w-(len(btns)-1)*gap)) / float64(max(1, total-(len(btns)-1)*gap))
-		}
-		actualTotal := (len(btns) - 1) * gap
-		widths := make([]int, len(btns))
-		for i, b := range btns {
-			widths[i] = max(p(48), int(float64(b.width)*scaleRatio))
-			actualTotal += widths[i]
-		}
-		x := max(0, w-actualTotal)
-		for i, b := range btns {
-			right := min(w, x+widths[i])
-			if i == len(btns)-1 {
-				right = w
-			}
-			f.textButtonWithDescription(gtx, image.Rect(x, y, right, y+p(32)), b.clk, b.label, b.desc, b.primary, b.disabled)
-			x = right + gap
-		}
-	}
-
-	if !wrapFooter {
-		drawFooterRow(y, append(row1, row2...))
-	} else {
-		drawFooterRow(y, row1)
-		drawFooterRow(y+p(38), row2)
-	}
-	return min(h, tableHeight+foot)
+		return renderItem(gtx, index)
+	})
+	return min(h, totalH)
 }
 
-func (f settingsFrame) tableHeader(gtx layout.Context) {
-	p, w, h := gtx.Dp, gtx.Constraints.Max.X, gtx.Constraints.Max.Y
-	cols := tableColumns(gtx)
-	settingsFill(gtx, settingsBounds(gtx), 0, f.p.Sidebar)
-	settingsFill(gtx, image.Rect(0, h-p(1), w, h), 0, f.p.Line)
-	f.label(gtx, image.Rect(p(13), 0, cols.toggle, h), f.tr("插件", "Plugin"), 12, font.Medium, f.p.Secondary, layout.W)
-	if !cols.compact {
-		f.label(gtx, image.Rect(cols.perms, 0, cols.runtime, h), f.tr("权限", "Permissions"), 12, font.Medium, f.p.Secondary, layout.W)
-		f.label(gtx, image.Rect(cols.runtime, 0, cols.status, h), f.tr("运行时", "Runtime"), 12, font.Medium, f.p.Secondary, layout.W)
-		f.label(gtx, image.Rect(cols.status, 0, cols.toggle, h), f.tr("状态", "Status"), 12, font.Medium, f.p.Secondary, layout.W)
+func (f settingsFrame) pluginEntryHeight(gtx layout.Context, entry pluginListEntry, bannerHeight int, isFinal bool) int {
+	p := gtx.Dp
+	h := 0
+	switch entry.kind {
+	case pluginEntryCompactToolbar:
+		h = p(42)
+	case pluginEntryBanner:
+		h = bannerHeight + p(10)
+	case pluginEntryGroupHeader:
+		h = entry.topGap + p(26)
+	case pluginEntryEmpty:
+		h = p(96)
+	case pluginEntryRow:
+		h = f.pluginHeight(gtx, f.model.Plugins[entry.pluginIndex])
 	}
-	f.label(gtx, image.Rect(cols.toggle, 0, w-p(6), h), f.tr("启用", "Enabled"), 12, font.Medium, f.p.Secondary, layout.Center)
+	if isFinal {
+		h += p(14)
+	}
+	return h
+}
+
+func (f settingsFrame) pluginsCompactActionRow(gtx layout.Context) {
+	p, w := gtx.Dp, gtx.Constraints.Max.X
+	actClk, actLabel, actPrimary, actDisabled, actW, instTitle, instDesc, instPrimary, instDisabled, showPlus, instW := f.pluginActionSpecs(gtx)
+	btnH := p(32)
+	gap := p(8)
+	usable := max(0, w-gap)
+	w1 := usable * actW / max(1, actW+instW)
+	w2 := usable - w1
+	f.textButtonWithDescription(gtx, image.Rect(0, 0, w1, btnH), actClk, actLabel, actLabel, actPrimary, actDisabled)
+	f.pluginInstallButton(gtx, image.Rect(w1+gap, 0, w1+gap+w2, btnH), &f.installPlugin, instTitle, instDesc, instPrimary, instDisabled, showPlus)
+}
+
+func (f settingsFrame) pluginSectionLabel(gtx layout.Context, r image.Rectangle, title, rightNote string) {
+	p := gtx.Dp
+	f.label(gtx, image.Rect(r.Min.X+p(4), r.Min.Y, r.Max.X-p(4), r.Max.Y-p(2)), title, 12.5, font.SemiBold, f.p.Secondary, layout.W)
+	if rightNote != "" {
+		f.label(gtx, image.Rect(r.Min.X+p(120), r.Min.Y, r.Max.X-p(4), r.Max.Y-p(2)), rightNote, 11.5, font.Medium, theme.WithAlpha(f.p.Secondary, 185), layout.E)
+	}
+}
+
+// pluginCardSlice draws a seamless standalone rounded card when first && last,
+// or top/middle/bottom rounded card segments for multi-row sections.
+func (f settingsFrame) pluginCardSlice(gtx layout.Context, first, last bool) {
+	w, h := gtx.Constraints.Max.X, gtx.Constraints.Max.Y
+	if first && last {
+		f.box(gtx, image.Rect(0, 0, w, h), 12, f.p.Surface)
+		return
+	}
+	over := gtx.Dp(f.radius(12)) + gtx.Dp(6)
+	defer clip.Rect(image.Rect(0, 0, w, h)).Push(gtx.Ops).Pop()
+	switch {
+	case first:
+		f.box(gtx, image.Rect(0, 0, w, h+over), 12, f.p.Surface)
+	case last:
+		f.box(gtx, image.Rect(0, -over, w, h), 12, f.p.Surface)
+	default:
+		f.box(gtx, image.Rect(0, -over, w, h+over), 12, f.p.Surface)
+	}
+}
+
+func (f settingsFrame) pluginInstallButton(gtx layout.Context, r image.Rectangle, b *widget.Clickable, title, description string, primary, disabled, showPlus bool) {
+	p := gtx.Dp
+	btnR := f.radius(7)
+	drawContent := func(gtx layout.Context, ink color.NRGBA, weight font.Weight) {
+		box := settingsBounds(gtx)
+		if !showPlus || box.Dx() < p(104) {
+			f.label(gtx, box, title, 12.5, weight, ink, layout.Center)
+			return
+		}
+		layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Alignment: layout.Middle, Gap: p(5)}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					sz := p(13)
+					icRect := image.Rect(0, 0, sz, sz)
+					DrawIcon(gtx, icRect, "plus", ink)
+					return layout.Dimensions{Size: image.Pt(sz, sz)}
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(f.theme, 12.5, title)
+					lbl.Color, lbl.Font.Typeface, lbl.Font.Weight, lbl.MaxLines = ink, f.typeface(), weight, 1
+					return lbl.Layout(gtx)
+				}),
+			)
+		})
+	}
+	if disabled {
+		settingsArea(gtx, r, func(gtx layout.Context) {
+			semantic.Button.Add(gtx.Ops)
+			semantic.DescriptionOp(description).Add(gtx.Ops)
+			semantic.EnabledOp(false).Add(gtx.Ops)
+			box := settingsBounds(gtx)
+			settingsFill(gtx, box, btnR, f.p.Background)
+			settingsStroke(gtx, box, btnR, 1, f.p.Line)
+			drawContent(gtx, theme.WithAlpha(f.p.Secondary, 120), font.Medium)
+		})
+		return
+	}
+	f.button(gtx, r, b, description, func(gtx layout.Context) {
+		box := settingsBounds(gtx)
+		if primary {
+			bg := f.p.Accent
+			if b.Hovered() {
+				bg = theme.Blend(f.p.Accent, f.p.OnAccent, 0.12)
+			}
+			settingsFill(gtx, box, btnR, bg)
+			drawContent(gtx, f.p.OnAccent, font.SemiBold)
+			return
+		}
+		bg := f.p.Surface
+		border := f.p.Line
+		if b.Hovered() {
+			bg = f.p.Hover
+			border = theme.Blend(f.p.Line, f.p.Accent, 0.45)
+		}
+		settingsFill(gtx, box, btnR, bg)
+		settingsStroke(gtx, box, btnR, 1, border)
+		drawContent(gtx, f.p.Text, font.Medium)
+	})
+}
+
+func (f settingsFrame) pluginIconButton(gtx layout.Context, r image.Rectangle, b *widget.Clickable, iconName, description string, disabled bool) {
+	btnR := f.radius(7)
+	ic := gtx.Dp(15)
+	drawGlyph := func(gtx layout.Context, ink color.NRGBA) {
+		box := settingsBounds(gtx)
+		ir := image.Rect((box.Dx()-ic)/2, (box.Dy()-ic)/2, (box.Dx()+ic)/2, (box.Dy()+ic)/2)
+		DrawIcon(gtx, ir, iconName, ink)
+	}
+	if disabled {
+		settingsArea(gtx, r, func(gtx layout.Context) {
+			semantic.Button.Add(gtx.Ops)
+			semantic.DescriptionOp(description).Add(gtx.Ops)
+			semantic.EnabledOp(false).Add(gtx.Ops)
+			settingsFill(gtx, settingsBounds(gtx), btnR, f.p.Background)
+			settingsStroke(gtx, settingsBounds(gtx), btnR, 1, f.p.Line)
+			drawGlyph(gtx, theme.WithAlpha(f.p.Secondary, 110))
+		})
+		return
+	}
+	f.button(gtx, r, b, description, func(gtx layout.Context) {
+		bg := f.p.Surface
+		border := f.p.Line
+		ink := f.p.Secondary
+		if b.Hovered() || b.Pressed() {
+			bg = f.p.Hover
+			border = theme.Blend(f.p.Line, f.p.Accent, 0.50)
+			ink = f.p.Text
+		}
+		settingsFill(gtx, settingsBounds(gtx), btnR, bg)
+		settingsStroke(gtx, settingsBounds(gtx), btnR, 1, border)
+		drawGlyph(gtx, ink)
+	})
+}
+
+func (f settingsFrame) pluginRowIconAction(gtx layout.Context, r image.Rectangle, b *widget.Clickable, iconName, description string, danger, disabled bool) {
+	btnR := f.radius(7)
+	ic := gtx.Dp(15)
+	drawGlyph := func(gtx layout.Context, ink color.NRGBA) {
+		box := settingsBounds(gtx)
+		ir := image.Rect((box.Dx()-ic)/2, (box.Dy()-ic)/2, (box.Dx()+ic)/2, (box.Dy()+ic)/2)
+		DrawIcon(gtx, ir, iconName, ink)
+	}
+	if disabled {
+		settingsArea(gtx, r, func(gtx layout.Context) {
+			semantic.Button.Add(gtx.Ops)
+			semantic.DescriptionOp(description).Add(gtx.Ops)
+			semantic.EnabledOp(false).Add(gtx.Ops)
+			settingsFill(gtx, settingsBounds(gtx), btnR, theme.WithAlpha(f.p.Background, 140))
+			settingsStroke(gtx, settingsBounds(gtx), btnR, 1, theme.WithAlpha(f.p.Line, 120))
+			drawGlyph(gtx, theme.WithAlpha(f.p.Secondary, 100))
+		})
+		return
+	}
+	f.button(gtx, r, b, description, func(gtx layout.Context) {
+		bg := theme.Blend(f.p.Surface, f.p.Background, 0.45)
+		border := theme.WithAlpha(f.p.Line, 160)
+		ink := f.p.Secondary
+		if b.Hovered() || b.Pressed() {
+			if danger {
+				bg = f.p.WarningBg
+				border = theme.WithAlpha(f.p.Warning, 150)
+				ink = f.p.Warning
+			} else {
+				bg = f.p.Hover
+				border = theme.Blend(f.p.Line, f.p.Accent, 0.50)
+				ink = f.p.Text
+			}
+		}
+		settingsFill(gtx, settingsBounds(gtx), btnR, bg)
+		settingsStroke(gtx, settingsBounds(gtx), btnR, 1, border)
+		drawGlyph(gtx, ink)
+	})
 }
 
 func (f settingsFrame) pluginPermissionInfo(perm string) (title, desc string) {
@@ -334,24 +650,27 @@ func (f settingsFrame) pluginDrawerHeight(gtx layout.Context, plugin SettingsPlu
 		return 0
 	}
 	p := gtx.Dp
-	// Header (30dp) + N * 44dp permission rows + bottom margin (12dp)
 	return p(30) + len(plugin.RequestedPermissions)*p(44) + p(12)
 }
 
-func (p SettingsPlugin) hasMetadataRow() bool {
-	return p.SourceRepo != "" || p.HomepageURL != "" || p.CanUninstall || p.CanUpdate || p.Official
+func (p SettingsPlugin) hasAbnormalStatus() bool {
+	return p.State != "" && p.State != "running" && p.State != "disabled" && p.Status != ""
+}
+
+func (p SettingsPlugin) hasCompactSubRow(compact bool) bool {
+	if !compact {
+		return false
+	}
+	hasLine2 := p.Description != "" && p.SourceRepo != ""
+	return hasLine2 || p.Official || len(p.RequestedPermissions) > 0 || p.FullSystemAccess || p.hasAbnormalStatus()
 }
 
 func (f settingsFrame) pluginHeaderHeight(gtx layout.Context, plugin SettingsPlugin) int {
 	p := gtx.Dp
-	height := p(61)
-	if tableColumns(gtx).compact {
-		height = p(77)
+	if plugin.hasCompactSubRow(f.isPluginsCompact(gtx)) {
+		return p(86)
 	}
-	if plugin.hasMetadataRow() {
-		height += p(36)
-	}
-	return height
+	return p(64)
 }
 
 func (f settingsFrame) pluginHeight(gtx layout.Context, plugin SettingsPlugin) int {
@@ -362,9 +681,26 @@ func (f settingsFrame) pluginHeight(gtx layout.Context, plugin SettingsPlugin) i
 	return height
 }
 
-func (f settingsFrame) pluginRow(gtx layout.Context, plugin SettingsPlugin, index int) {
+func (f settingsFrame) pluginPermPillLabel(plugin SettingsPlugin) string {
+	permCount := len(plugin.RequestedPermissions)
+	if permCount == 0 {
+		return ""
+	}
+	if f.pluginMissingPermissions(plugin) > 0 {
+		return f.tr("待授权", "Pending")
+	}
+	if plugin.FullSystemAccess {
+		return f.tr("完全权限", "Full")
+	}
+	return fmt.Sprintf(f.tr("%d 项权限", "%d perms"), permCount)
+}
+
+func (f settingsFrame) pluginRow(gtx layout.Context, plugin SettingsPlugin, drawTopLine bool) {
 	p, w, h := gtx.Dp, gtx.Constraints.Max.X, gtx.Constraints.Max.Y
-	cols := tableColumns(gtx)
+	compact := f.isPluginsCompact(gtx)
+	zh := strings.HasPrefix(f.model.Locale, "zh")
+	busy := f.model.PluginInstall.Busy
+
 	buttons := f.pluginButtons[plugin.ID]
 	if buttons == nil {
 		buttons = &settingsPluginButtons{revoke: make(map[string]*widget.Clickable)}
@@ -376,141 +712,133 @@ func (f settingsFrame) pluginRow(gtx layout.Context, plugin SettingsPlugin, inde
 	if buttons.toggle.Clicked(gtx) && plugin.CanToggle {
 		f.emit(SettingsAction{Kind: TogglePlugin, PluginID: plugin.ID, Enabled: !plugin.Enabled})
 	}
+	if buttons.update.Clicked(gtx) && plugin.CanUpdate && !busy {
+		f.emit(SettingsAction{Kind: UpdatePlugin, PluginID: plugin.ID})
+	}
+	if buttons.uninstall.Clicked(gtx) && plugin.CanUninstall && !busy {
+		f.emit(SettingsAction{Kind: UninstallPlugin, PluginID: plugin.ID})
+	}
+	if buttons.homepage.Clicked(gtx) && plugin.HomepageURL != "" {
+		f.emit(SettingsAction{Kind: OpenPluginHomepage, PluginID: plugin.ID})
+	}
 	if buttons.copy.Clicked(gtx) {
 		f.emit(SettingsAction{Kind: CopyDiagnostics, PluginID: plugin.ID, Value: plugin.ID + "\r\n" + plugin.Status + "\r\n" + plugin.Detail})
 	}
-	if index != 0 {
-		settingsFill(gtx, image.Rect(0, 0, w, p(1)), 0, f.p.Line)
+
+	iconLeft := p(16)
+	textLeft := p(64)
+	if compact {
+		iconLeft = p(14)
+		textLeft = p(58)
 	}
+	if drawTopLine {
+		settingsFill(gtx, image.Rect(textLeft, 0, w-p(16), p(1)), 0, theme.WithAlpha(f.p.Line, 165))
+	}
+
+	// Centered 36x36 icon tile inside the 64dp main band.
 	bg, fg := f.iconColors(plugin.Icon)
-	settingsFill(gtx, image.Rect(p(13), p(14), p(46), p(47)), f.radius(8), bg)
-	settingsIcon(gtx, image.Rect(p(20), p(20), p(40), p(40)), plugin.Icon, fg)
-	right := cols.perms - p(10)
-	if cols.compact {
-		right = cols.toggle - p(4)
-	}
-	f.pluginTitle(gtx, image.Rect(p(57), p(7), right, p(33)), plugin)
-	f.label(gtx, image.Rect(p(57), p(31), right, p(53)), plugin.Description, 12.5, font.Normal, f.p.Secondary, layout.W)
-	statusInk := f.p.Secondary
-	switch plugin.State {
-	case "running":
-		statusInk = f.p.Accent
-	case "failed":
-		statusInk = f.p.Warning
-	}
-	runtime := strings.ToUpper(plugin.Runtime)
-	if strings.EqualFold(runtime, "lua") {
-		runtime = "Lua"
+	settingsFill(gtx, image.Rect(iconLeft, p(14), iconLeft+p(36), p(50)), f.radius(9), bg)
+	settingsIcon(gtx, image.Rect(iconLeft+p(8), p(22), iconLeft+p(28), p(42)), plugin.Icon, fg)
+
+	// Right control cluster, vertically centered at midY = 32dp.
+	midY := p(32)
+	f.toggleSwitch(gtx, image.Rect(w-p(56), midY-p(18), w-p(16), midY+p(18)), &buttons.toggle, plugin.Name+" · "+f.tr("启用", "Enabled"), plugin.Enabled, plugin.CanToggle)
+	ctrlRight := w - p(62)
+
+	if plugin.CanUpdate {
+		updTitle := f.tr("更新", "Update")
+		updW := p(54)
+		if !zh {
+			updW = p(64)
+		}
+		updRect := image.Rect(ctrlRight-updW, midY-p(13), ctrlRight, midY+p(13))
+		f.textButtonWithDescription(gtx, updRect, &buttons.update, updTitle, plugin.Name+" · "+updTitle, true, busy)
+		ctrlRight = updRect.Min.X - p(8)
 	}
 
 	expanded := f.pluginPermissionsExpanded(plugin)
 	missingPerms := f.pluginMissingPermissions(plugin)
 	permCount := len(plugin.RequestedPermissions)
-	permPillText := ""
-	if permCount > 0 {
-		arrow := " ▾"
-		if expanded {
-			arrow = " ▴"
-		}
-		if missingPerms > 0 {
-			permPillText = f.tr("待授权", "Pending") + arrow
+	permLabel := f.pluginPermPillLabel(plugin)
+
+	if !compact {
+		if permCount > 0 {
+			pillW := p(80)
+			if !zh {
+				pillW = p(84)
+			}
+			pillRect := image.Rect(ctrlRight-pillW, midY-p(13), ctrlRight, midY+p(13))
+			f.drawPermTrigger(gtx, pillRect, &buttons.permToggle, plugin.Name, permLabel, expanded, missingPerms > 0 || plugin.FullSystemAccess)
+			ctrlRight = pillRect.Min.X - p(8)
 		} else if plugin.FullSystemAccess {
-			permPillText = f.tr("完全权限", "Full") + arrow
-		} else {
-			permPillText = fmt.Sprintf(f.tr("%d 项权限", "%d perms"), permCount) + arrow
+			warnW := p(66)
+			if !zh {
+				warnW = p(78)
+			}
+			warnRect := image.Rect(ctrlRight-warnW, midY-p(13), ctrlRight, midY+p(13))
+			f.drawFullAccessBadge(gtx, warnRect, plugin.Name)
+			ctrlRight = warnRect.Min.X - p(8)
 		}
 	}
 
-	if cols.compact {
-		metaRight := right
-		metaText := runtime + "  ·  " + plugin.Status
-		if permCount > 0 {
-			pillW := p(74)
-			metaRight = max(p(140), right-pillW-p(6))
-			pillRect := image.Rect(metaRight+p(4), p(51), right, p(73))
-			f.drawPermTrigger(gtx, pillRect, &buttons.permToggle, plugin.Name, permPillText, expanded, missingPerms > 0 || plugin.FullSystemAccess)
-		} else if plugin.FullSystemAccess {
-			metaText = runtime + "  ·  " + f.tr("完全权限", "Full access") + "  ·  " + plugin.Status
-		}
-		f.label(gtx, image.Rect(p(57), p(52), metaRight, p(72)), metaText, 11.5, font.Medium, statusInk, layout.W)
-	} else {
-		if permCount > 0 {
-			pillRect := image.Rect(cols.perms, p(18), cols.runtime-p(10), p(43))
-			f.drawPermTrigger(gtx, pillRect, &buttons.permToggle, plugin.Name, permPillText, expanded, missingPerms > 0 || plugin.FullSystemAccess)
-		} else if plugin.FullSystemAccess {
-			warnRect := image.Rect(cols.perms, p(18), cols.runtime-p(10), p(43))
-			fullLabel := f.tr("完全权限", "Full access")
-			settingsArea(gtx, warnRect, func(gtx layout.Context) {
-				semantic.DescriptionOp(plugin.Name + " · " + fullLabel).Add(gtx.Ops)
-				box := settingsBounds(gtx)
-				settingsFill(gtx, box, f.radius(6), f.p.WarningBg)
-				settingsStroke(gtx, box, f.radius(6), 1, theme.WithAlpha(f.p.Warning, 110))
-				f.label(gtx, box, fullLabel, 11, font.Medium, f.p.Warning, layout.Center)
-			})
-		} else {
-			f.label(gtx, image.Rect(cols.perms, 0, cols.runtime-p(6), p(61)), f.tr("无需权限", "None"), 11.5, font.Normal, theme.WithAlpha(f.p.Secondary, 145), layout.W)
-		}
-		badge := image.Rect(cols.runtime, p(18), cols.runtime+p(42), p(42))
-		if plugin.FullSystemAccess {
-			settingsFill(gtx, badge, f.radius(5), f.p.WarningBg)
-			settingsStroke(gtx, badge, f.radius(5), 1, theme.WithAlpha(f.p.Warning, 110))
-			f.monoLabel(gtx, badge, strings.ToUpper(runtime), 10.5, font.Medium, f.p.Warning, layout.Center)
-		} else {
-			f.box(gtx, badge, 5, f.p.Background)
-			f.monoLabel(gtx, badge, strings.ToUpper(runtime), 10.5, font.Medium, f.p.Secondary, layout.Center)
-		}
-		settingsFill(gtx, image.Rect(cols.status, p(27), cols.status+p(7), p(34)), 4, statusInk)
-		f.label(gtx, image.Rect(cols.status+p(13), 0, cols.toggle-p(3), p(61)), plugin.Status, 12.5, font.Normal, statusInk, layout.W)
+	if plugin.CanUninstall {
+		btnSz := p(28)
+		uninstTitle := f.tr("卸载", "Uninstall")
+		uninstRect := image.Rect(ctrlRight-btnSz, midY-btnSz/2, ctrlRight, midY+btnSz/2)
+		f.pluginRowIconAction(gtx, uninstRect, &buttons.uninstall, "trash", plugin.Name+" · "+uninstTitle, true, busy)
+		ctrlRight = uninstRect.Min.X - p(6)
+	}
+	if plugin.HomepageURL != "" {
+		btnSz := p(28)
+		homeRect := image.Rect(ctrlRight-btnSz, midY-btnSz/2, ctrlRight, midY+btnSz/2)
+		f.pluginRowIconAction(gtx, homeRect, &buttons.homepage, "external", plugin.Name+" · "+f.tr("打开主页", "Open homepage"), false, false)
+		ctrlRight = homeRect.Min.X - p(6)
 	}
 
-	toggleCtx := gtx
-	if !plugin.CanToggle {
-		toggleCtx = gtx.Disabled()
+	textRight := max(textLeft+p(72), ctrlRight-p(8))
+	hasCompactSub := plugin.hasCompactSubRow(compact)
+
+	line2Text := plugin.Description
+	inlineRepo := ""
+	if !compact && plugin.Description != "" && plugin.SourceRepo != "" {
+		inlineRepo = plugin.SourceRepo
+	} else if plugin.Description == "" && plugin.SourceRepo != "" {
+		line2Text = plugin.SourceRepo
 	}
-	f.button(toggleCtx, image.Rect(cols.toggle, 0, w-p(6), p(61)), &buttons.toggle, plugin.Name+" · "+f.tr("启用", "Enabled"), func(gtx layout.Context) {
-		semantic.Switch.Add(gtx.Ops)
-		semantic.SelectedOp(plugin.Enabled).Add(gtx.Ops)
-		mid := gtx.Constraints.Max.Div(2)
-		track := image.Rect(mid.X-p(18), mid.Y-p(10), mid.X+p(18), mid.Y+p(10))
-		bg, knob := f.p.Accent, f.p.OnAccent
-		if !plugin.CanToggle {
-			bg = f.p.Line
-		}
-		at := track.Max.X - p(10)
-		if !plugin.Enabled {
-			settingsFill(gtx, track, 10, f.p.Secondary)
-			settingsFill(gtx, track.Inset(max(1, p(1))), 9, f.p.Surface)
-			knob, at = f.p.Secondary, track.Min.X+p(10)
-		} else {
-			settingsFill(gtx, track, 10, bg)
-		}
-		settingsFill(gtx, image.Rect(at-p(6), mid.Y-p(6), at+p(6), mid.Y+p(6)), 6, knob)
-	})
+
+	titleRect := image.Rect(textLeft, p(11), textRight, p(33))
+	if line2Text == "" && !hasCompactSub {
+		titleRect = image.Rect(textLeft, p(20), textRight, p(44))
+	}
+	f.pluginTitle(gtx, titleRect, plugin, !compact, inlineRepo)
+
+	if line2Text != "" {
+		f.label(gtx, image.Rect(textLeft, p(34), textRight, p(53)), line2Text, 12.5, font.Normal, f.p.Secondary, layout.W)
+	}
+
+	if hasCompactSub {
+		f.pluginCompactMetaRow(gtx, plugin, buttons, textLeft, p(56))
+	}
 
 	drawerTop := f.pluginHeaderHeight(gtx, plugin)
-	if plugin.hasMetadataRow() {
-		f.pluginMetadataRow(gtx, plugin, buttons, drawerTop-p(36))
-	}
 	if expanded {
 		drawerH := f.pluginDrawerHeight(gtx, plugin) - p(12)
-		drawerLeft := p(57)
-		if cols.compact {
-			drawerLeft = p(13)
+		drawerLeft := textLeft
+		if compact {
+			drawerLeft = p(14)
 		}
 		drawer := image.Rect(drawerLeft, drawerTop, w-p(16), drawerTop+drawerH)
 		drawerR := f.radius(8)
 		settingsFill(gtx, drawer, drawerR, f.p.Background)
 		settingsStroke(gtx, drawer, drawerR, 1, f.p.Line)
 
-		// Subtle drawer header strip
 		hdrH := p(30)
 		hdrText := f.tr("已声明权限 · 撤销权限后将自动停用此插件", "Declared permissions · Revoking a permission disables this plugin")
 		if plugin.FullSystemAccess {
 			hdrText = f.tr("原生插件（完全系统权限）· 以下为额外声明的宿主能力", "Native DLL (Full System Access) · Declared host shell capabilities")
 		}
 		f.label(gtx, image.Rect(drawer.Min.X+p(12), drawer.Min.Y, drawer.Max.X-p(12), drawer.Min.Y+hdrH),
-			hdrText,
-			11, font.Medium, f.p.Secondary, layout.W)
+			hdrText, 11, font.Medium, f.p.Secondary, layout.W)
 
 		rowH := p(44)
 		for i, perm := range plugin.RequestedPermissions {
@@ -526,10 +854,10 @@ func (f settingsFrame) pluginRow(gtx layout.Context, plugin SettingsPlugin, inde
 			settingsFill(gtx, image.Rect(drawer.Min.X+p(12), ry+p(13), drawer.Min.X+p(18), ry+p(19)), 3, dotInk)
 
 			actionW := p(68)
-			textRight := drawer.Max.X - actionW - p(14)
-			f.label(gtx, image.Rect(drawer.Min.X+p(26), ry+p(5), textRight, ry+p(24)),
+			permTextRight := drawer.Max.X - actionW - p(14)
+			f.label(gtx, image.Rect(drawer.Min.X+p(26), ry+p(5), permTextRight, ry+p(24)),
 				title+"  ·  "+perm, 12, font.SemiBold, f.p.Text, layout.W)
-			f.label(gtx, image.Rect(drawer.Min.X+p(26), ry+p(23), textRight, ry+p(40)),
+			f.label(gtx, image.Rect(drawer.Min.X+p(26), ry+p(23), permTextRight, ry+p(40)),
 				desc, 11, font.Normal, f.p.Secondary, layout.W)
 
 			actRect := image.Rect(drawer.Max.X-actionW-p(10), ry+p(9), drawer.Max.X-p(10), ry+rowH-p(9))
@@ -542,21 +870,19 @@ func (f settingsFrame) pluginRow(gtx layout.Context, plugin SettingsPlugin, inde
 				if clk.Clicked(gtx) {
 					f.emit(SettingsAction{Kind: RevokePermission, PluginID: plugin.ID, Value: perm})
 				}
-				permID := perm
 				f.button(gtx, actRect, clk, plugin.Name+" · "+f.tr("撤销权限 ", "Revoke ")+title, func(gtx layout.Context) {
 					box := settingsBounds(gtx)
-					r := f.radius(6)
+					rad := f.radius(6)
 					if clk.Hovered() {
-						settingsFill(gtx, box, r, f.p.WarningBg)
-						settingsStroke(gtx, box, r, 1, theme.WithAlpha(f.p.Warning, 140))
+						settingsFill(gtx, box, rad, f.p.WarningBg)
+						settingsStroke(gtx, box, rad, 1, theme.WithAlpha(f.p.Warning, 140))
 						f.label(gtx, box, f.tr("撤销", "Revoke"), 11.5, font.SemiBold, f.p.Warning, layout.Center)
 					} else {
-						settingsFill(gtx, box, r, f.p.Surface)
-						settingsStroke(gtx, box, r, 1, f.p.Line)
+						settingsFill(gtx, box, rad, f.p.Surface)
+						settingsStroke(gtx, box, rad, 1, f.p.Line)
 						f.label(gtx, box, f.tr("撤销", "Revoke"), 11.5, font.Medium, f.p.Secondary, layout.Center)
 					}
 				})
-				_ = permID
 			} else {
 				f.label(gtx, actRect, f.tr("未授权", "Not granted"), 11, font.Medium, f.p.Warning, layout.Center)
 			}
@@ -565,117 +891,240 @@ func (f settingsFrame) pluginRow(gtx layout.Context, plugin SettingsPlugin, inde
 
 	if plugin.Detail != "" {
 		start := h - p(56)
-		detail := image.Rect(p(13), start, w-p(13), h-p(10))
+		detailLeft := textLeft
+		if compact {
+			detailLeft = p(14)
+		}
+		detail := image.Rect(detailLeft, start, w-p(16), h-p(10))
 		settingsFill(gtx, detail, f.radius(7), f.p.WarningBg)
-		copyWidth := p(128)
-		f.paragraph(gtx, image.Rect(detail.Min.X+p(9), detail.Min.Y, detail.Max.X-copyWidth, detail.Max.Y), plugin.Detail, f.p.Warning, 2)
-		f.button(gtx, image.Rect(detail.Max.X-copyWidth, detail.Min.Y, detail.Max.X-p(3), detail.Max.Y), &buttons.copy, f.tr("复制诊断信息", "Copy diagnostics"), func(gtx layout.Context) {
-			f.label(gtx, settingsBounds(gtx), f.tr("复制诊断信息", "Copy diagnostics"), 12, font.SemiBold, f.p.Warning, layout.Center)
+		copyWidth := p(116)
+		f.paragraph(gtx, image.Rect(detail.Min.X+p(10), detail.Min.Y, detail.Max.X-copyWidth, detail.Max.Y), plugin.Detail, f.p.Warning, 2)
+		f.button(gtx, image.Rect(detail.Max.X-copyWidth, detail.Min.Y, detail.Max.X-p(4), detail.Max.Y), &buttons.copy, f.tr("复制诊断信息", "Copy diagnostics"), func(gtx layout.Context) {
+			f.label(gtx, settingsBounds(gtx), f.tr("复制诊断信息", "Copy diagnostics"), 11.5, font.SemiBold, f.p.Warning, layout.Center)
 		})
 	}
 }
 
-func (f settingsFrame) pluginTitle(gtx layout.Context, r image.Rectangle, plugin SettingsPlugin) {
-	if plugin.Version == "" {
-		f.label(gtx, r, plugin.Name, 14, font.SemiBold, f.p.Text, layout.W)
-		return
-	}
+func (f settingsFrame) pluginTitle(gtx layout.Context, r image.Rectangle, plugin SettingsPlugin, showBadges bool, inlineRepo string) {
+	p := gtx.Dp
+	zh := strings.HasPrefix(f.model.Locale, "zh")
+	showOfficial := showBadges && plugin.Official
+	showRuntime := showBadges && plugin.Runtime != "" && !strings.EqualFold(plugin.Runtime, "lua")
+	showAbnormal := showBadges && plugin.hasAbnormalStatus()
+
 	settingsArea(gtx, r, func(gtx layout.Context) {
-		versionWidth := gtx.Constraints.Max.X / 2
-		verText := "v" + plugin.Version
-		verColor := f.p.Secondary
-		if plugin.AvailableVersion != "" {
-			verText += " → v" + plugin.AvailableVersion
-			if f.model.HighContrast {
-				verColor = f.p.Text
-			} else {
-				verColor = f.p.Accent
-			}
-			versionWidth = gtx.Constraints.Max.X * 3 / 5
+		totalW := gtx.Constraints.Max.X
+		reservedW := 0
+		officialLabel := f.tr("官方", "Official")
+		officialW := p(38)
+		if !zh {
+			officialW = p(52)
 		}
+		if showOfficial {
+			reservedW += officialW + p(7)
+		}
+		runtimeText := strings.ToUpper(plugin.Runtime)
+		runtimeW := max(p(34), p(unit.Dp(len(runtimeText)*7+14)))
+		if showRuntime {
+			reservedW += runtimeW + p(7)
+		}
+		statusW := max(p(52), p(unit.Dp(len([]rune(plugin.Status))*11+14)))
+		if showAbnormal {
+			reservedW += statusW + p(7)
+		}
+
+		verText := ""
+		verColor := f.p.Secondary
+		if plugin.Version != "" {
+			verText = "v" + plugin.Version
+			if plugin.AvailableVersion != "" {
+				verText += " → v" + plugin.AvailableVersion
+				if f.model.HighContrast {
+					verColor = f.p.Text
+				} else {
+					verColor = f.p.Accent
+				}
+			}
+		}
+
+		var children []layout.FlexChild
+		nameMaxW := max(p(56), totalW-reservedW)
+		if verText != "" {
+			verReserve := min(totalW/2, p(unit.Dp(len(verText)*7+14)))
+			nameMaxW = max(p(48), totalW-reservedW-verReserve)
+		}
+		if inlineRepo != "" {
+			nameMaxW = min(nameMaxW, max(p(80), totalW/2))
+		}
+
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min.X = 0
+			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, nameMaxW)
+			name := material.Label(f.theme, 14, plugin.Name)
+			name.Color, name.Font.Typeface, name.Font.Weight, name.MaxLines = f.p.Text, f.typeface(), font.SemiBold, 1
+			return name.Layout(gtx)
+		}))
+
+		if verText != "" {
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = 0
+				version := material.Label(f.theme, 12, verText)
+				version.Color, version.Font.Typeface, version.MaxLines = verColor, f.typeface(), 1
+				if plugin.AvailableVersion != "" {
+					version.Font.Weight = font.Medium
+				}
+				off := op.Offset(image.Pt(0, p(1))).Push(gtx.Ops)
+				dims := version.Layout(gtx)
+				off.Pop()
+				return dims
+			}))
+		}
+
+		if showOfficial {
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				sz := image.Pt(officialW, p(19))
+				gtx.Constraints = layout.Exact(sz)
+				f.drawOfficialPill(gtx, image.Rectangle{Max: sz}, officialLabel)
+				return layout.Dimensions{Size: sz}
+			}))
+		}
+
+		if showRuntime {
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				sz := image.Pt(runtimeW, p(19))
+				gtx.Constraints = layout.Exact(sz)
+				box := image.Rectangle{Max: sz}
+				if plugin.FullSystemAccess {
+					settingsFill(gtx, box, f.radius(4), f.p.WarningBg)
+					settingsStroke(gtx, box, f.radius(4), 1, theme.WithAlpha(f.p.Warning, 110))
+					f.monoLabel(gtx, box, runtimeText, 10, font.Medium, f.p.Warning, layout.Center)
+				} else {
+					settingsFill(gtx, box, f.radius(4), f.p.Background)
+					settingsStroke(gtx, box, f.radius(4), 1, f.p.Line)
+					f.monoLabel(gtx, box, runtimeText, 10, font.Medium, f.p.Secondary, layout.Center)
+				}
+				return layout.Dimensions{Size: sz}
+			}))
+		}
+
+		if showAbnormal {
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				sz := image.Pt(statusW, p(19))
+				gtx.Constraints = layout.Exact(sz)
+				box := image.Rectangle{Max: sz}
+				settingsFill(gtx, box, f.radius(4), f.p.WarningBg)
+				settingsStroke(gtx, box, f.radius(4), 1, theme.WithAlpha(f.p.Warning, 110))
+				f.label(gtx, box, plugin.Status, 10.5, font.Medium, f.p.Warning, layout.Center)
+				return layout.Dimensions{Size: sz}
+			}))
+		}
+
+		if inlineRepo != "" {
+			children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				if gtx.Constraints.Max.X < p(48) {
+					return layout.Dimensions{}
+				}
+				gtx.Constraints.Min.X = 0
+				return layout.Flex{Alignment: layout.Middle, Gap: p(6)}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						sz := p(2)
+						settingsFill(gtx, image.Rect(0, 0, sz, sz), 1, theme.WithAlpha(f.p.Secondary, 130))
+						return layout.Dimensions{Size: image.Pt(sz, sz)}
+					}),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						gtx.Constraints.Min.X = 0
+						repo := material.Label(f.theme, 11.5, inlineRepo)
+						repo.Color = theme.WithAlpha(f.p.Secondary, 185)
+						repo.Font.Typeface = f.typeface()
+						repo.MaxLines = 1
+						off := op.Offset(image.Pt(0, p(1))).Push(gtx.Ops)
+						dims := repo.Layout(gtx)
+						off.Pop()
+						return dims
+					}),
+				)
+			}))
+		}
+
 		layout.W.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			row := layout.Flex{Alignment: layout.Baseline, Gap: gtx.Dp(8)}
-			return row.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					gtx.Constraints.Min.X = 0
-					name := material.Label(f.theme, 14, plugin.Name)
-					name.Color, name.Font.Typeface, name.Font.Weight, name.MaxLines = f.p.Text, f.typeface(), font.SemiBold, 1
-					return name.Layout(gtx)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, versionWidth)
-					version := material.Label(f.theme, 12, verText)
-					version.Color, version.Font.Typeface, version.MaxLines = verColor, f.typeface(), 1
-					if plugin.AvailableVersion != "" {
-						version.Font.Weight = font.Medium
-					}
-					return version.Layout(gtx)
-				}),
-			)
+			return layout.Flex{Alignment: layout.Middle, Gap: p(7)}.Layout(gtx, children...)
 		})
 	})
 }
 
-func (f settingsFrame) pluginMetadataRow(gtx layout.Context, plugin SettingsPlugin, buttons *settingsPluginButtons, y int) {
+func (f settingsFrame) drawOfficialPill(gtx layout.Context, r image.Rectangle, label string) {
+	ink := f.p.Accent
+	if f.model.HighContrast {
+		ink = f.p.OnAccent
+	}
+	settingsFill(gtx, r, f.radius(4), f.p.Selected)
+	settingsStroke(gtx, r, f.radius(4), 1, theme.WithAlpha(f.p.Accent, 95))
+	f.label(gtx, r, label, 10.5, font.Medium, ink, layout.Center)
+}
+
+func (f settingsFrame) drawFullAccessBadge(gtx layout.Context, r image.Rectangle, pluginName string) {
+	fullLabel := f.tr("完全权限", "Full access")
+	settingsArea(gtx, r, func(gtx layout.Context) {
+		semantic.DescriptionOp(pluginName + " · " + fullLabel).Add(gtx.Ops)
+		box := settingsBounds(gtx)
+		settingsFill(gtx, box, f.radius(6), f.p.WarningBg)
+		settingsStroke(gtx, box, f.radius(6), 1, theme.WithAlpha(f.p.Warning, 110))
+		f.label(gtx, box, fullLabel, 11, font.Medium, f.p.Warning, layout.Center)
+	})
+}
+
+func (f settingsFrame) pluginCompactMetaRow(gtx layout.Context, plugin SettingsPlugin, buttons *settingsPluginButtons, left, y int) {
 	p := gtx.Dp
-	right := gtx.Constraints.Max.X - p(16)
-	busy := f.model.PluginInstall.Busy
-	if buttons.uninstall.Clicked(gtx) && plugin.CanUninstall && !busy {
-		f.emit(SettingsAction{Kind: UninstallPlugin, PluginID: plugin.ID})
+	zh := strings.HasPrefix(f.model.Locale, "zh")
+	rowH := p(22)
+	rightLimit := gtx.Constraints.Max.X - p(14)
+
+	if len(plugin.RequestedPermissions) > 0 {
+		pillW := p(76)
+		if !zh {
+			pillW = p(80)
+		}
+		pillRect := image.Rect(rightLimit-pillW, y, rightLimit, y+rowH)
+		expanded := f.pluginPermissionsExpanded(plugin)
+		hasWarn := f.pluginMissingPermissions(plugin) > 0 || plugin.FullSystemAccess
+		f.drawPermTrigger(gtx, pillRect, &buttons.permToggle, plugin.Name, f.pluginPermPillLabel(plugin), expanded, hasWarn)
+		rightLimit = pillRect.Min.X - p(8)
 	}
-	if buttons.update.Clicked(gtx) && plugin.CanUpdate && !busy {
-		f.emit(SettingsAction{Kind: UpdatePlugin, PluginID: plugin.ID})
-	}
-	if buttons.homepage.Clicked(gtx) && plugin.HomepageURL != "" {
-		f.emit(SettingsAction{Kind: OpenPluginHomepage, PluginID: plugin.ID})
-	}
-	if plugin.CanUninstall {
-		title := f.tr("卸载", "Uninstall")
-		f.textButtonWithDescription(gtx, image.Rect(right-p(84), y, right, y+p(28)), &buttons.uninstall,
-			title, plugin.Name+" · "+title, false, busy)
-		right -= p(92)
-	}
-	if plugin.CanUpdate {
-		title := f.tr("更新", "Update")
-		f.textButtonWithDescription(gtx, image.Rect(right-p(76), y, right, y+p(28)), &buttons.update,
-			title, plugin.Name+" · "+title, true, busy)
-		right -= p(84)
-	}
-	if plugin.HomepageURL != "" {
-		f.textButtonWithDescription(gtx, image.Rect(right-p(88), y, right, y+p(28)), &buttons.homepage,
-			f.tr("主页", "Homepage"), plugin.Name+" · "+f.tr("打开主页", "Open homepage"), false, false)
-		right -= p(96)
-	}
-	left := p(57)
-	if plugin.Official && left < right {
+
+	x := left
+	if plugin.Official {
 		officialLabel := f.tr("官方", "Official")
-		pillW := p(42)
-		if !strings.HasPrefix(f.model.Locale, "zh") {
-			pillW = p(56)
+		pillW := p(38)
+		if !zh {
+			pillW = p(52)
 		}
-		if left+pillW <= right {
-			pill := image.Rect(left, y+p(3), left+pillW, y+p(25))
-			ink := f.p.Accent
-			if f.model.HighContrast {
-				ink = f.p.OnAccent
-			}
-			settingsFill(gtx, pill, f.radius(5), f.p.Selected)
-			settingsStroke(gtx, pill, f.radius(5), 1, theme.WithAlpha(f.p.Accent, 95))
-			f.label(gtx, pill, officialLabel, 11, font.Medium, ink, layout.Center)
-			left += pillW + p(8)
+		if x+pillW <= rightLimit {
+			f.drawOfficialPill(gtx, image.Rect(x, y+p(1), x+pillW, y+rowH-p(1)), officialLabel)
+			x += pillW + p(8)
 		}
 	}
-	if plugin.SourceRepo != "" && left < right {
-		f.label(gtx, image.Rect(left, y, right, y+p(28)), plugin.SourceRepo, 12, font.Medium, f.p.Secondary, layout.W)
+	if plugin.FullSystemAccess && len(plugin.RequestedPermissions) == 0 {
+		warnW := p(62)
+		if !zh {
+			warnW = p(74)
+		}
+		if x+warnW <= rightLimit {
+			f.drawFullAccessBadge(gtx, image.Rect(x, y, x+warnW, y+rowH), plugin.Name)
+			x += warnW + p(8)
+		}
+	}
+	if plugin.Description != "" && plugin.SourceRepo != "" && x < rightLimit {
+		f.label(gtx, image.Rect(x, y, rightLimit, y+rowH), plugin.SourceRepo, 11.5, font.Medium, theme.WithAlpha(f.p.Secondary, 200), layout.W)
 	}
 }
 
 func (f settingsFrame) drawPermTrigger(gtx layout.Context, r image.Rectangle, clk *widget.Clickable, pluginName, label string, expanded, hasMissing bool) {
+	p := gtx.Dp
 	f.button(gtx, r, clk, pluginName+" · "+f.tr("管理权限", "Manage permissions"), func(gtx layout.Context) {
 		box := settingsBounds(gtx)
 		rad := f.radius(6)
-		fill := f.p.Background
-		stroke := f.p.Line
+		fill := theme.Blend(f.p.Surface, f.p.Background, 0.55)
+		stroke := theme.WithAlpha(f.p.Line, 175)
 		ink := f.p.Secondary
 		if hasMissing {
 			fill = f.p.WarningBg
@@ -695,7 +1144,24 @@ func (f settingsFrame) drawPermTrigger(gtx layout.Context, r image.Rectangle, cl
 		}
 		settingsFill(gtx, box, rad, fill)
 		settingsStroke(gtx, box, rad, 1, stroke)
-		f.label(gtx, box, label, 11, font.Medium, ink, layout.Center)
+		iconName := "chevron-down"
+		if expanded {
+			iconName = "chevron-up"
+		}
+		layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Alignment: layout.Middle, Gap: p(4)}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(f.theme, 11, label)
+					lbl.Color, lbl.Font.Typeface, lbl.Font.Weight, lbl.MaxLines = ink, f.typeface(), font.Medium, 1
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					sz := p(10)
+					DrawIcon(gtx, image.Rect(0, 0, sz, sz), iconName, ink)
+					return layout.Dimensions{Size: image.Pt(sz, sz)}
+				}),
+			)
+		})
 	})
 }
 

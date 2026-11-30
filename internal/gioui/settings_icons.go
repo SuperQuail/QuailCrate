@@ -56,6 +56,9 @@ func DrawIcon(gtx layout.Context, r image.Rectangle, name string, ink color.NRGB
 	case "plus":
 		line(12, 5, 12, 19)
 		line(5, 12, 19, 12)
+	case "external":
+		line(7, 17, 17, 7)
+		line(9.5, 7, 17, 7, 17, 14.5)
 	case "edit":
 		line(4, 20, 8.5, 19, 19.5, 8, 16, 4.5, 5, 15.5, 4, 20)
 		line(13.8, 6.8, 17.2, 10.2)
@@ -93,9 +96,19 @@ func DrawIcon(gtx layout.Context, r image.Rectangle, name string, ink color.NRGB
 		line(13.5, 4, 20, 4, 20, 10.5, 13.5, 10.5, 13.5, 4)
 		line(4, 13.5, 10.5, 13.5, 10.5, 20, 4, 20, 4, 13.5)
 		line(13.5, 13.5, 20, 13.5, 20, 20, 13.5, 20, 13.5, 13.5)
-	case "retry":
-		round(12, 12, 7.5)
-		line(16.5, 5.5, 19.5, 9, 15.2, 10.2)
+	case "retry", "refresh":
+		const cx, cy, rad = 12.0, 12.0, 7.5
+		const start, end, steps = 0.55, 2*math.Pi - 0.45, 24
+		for i := 0; i <= steps; i++ {
+			a := start + (end-start)*float64(i)/steps
+			pt := pos(float32(cx+rad*math.Cos(a)), float32(cy+rad*math.Sin(a)))
+			if i == 0 {
+				path.MoveTo(pt)
+			} else {
+				path.LineTo(pt)
+			}
+		}
+		line(19.2, 4.7, 18.75, 8.74, 14.7, 8.3)
 	case "today":
 		round(12, 12, 4.2)
 	case "more":
@@ -171,9 +184,6 @@ func DrawIcon(gtx layout.Context, r image.Rectangle, name string, ink color.NRGB
 		line(3.5, 6.5, 13, 6.5, 14.5, 9.5, 20.5, 9.5, 20.5, 18.5, 3.5, 18.5, 3.5, 6.5)
 		line(12, 12, 12, 16)
 		line(10, 14, 14, 14)
-	case "refresh":
-		round(12, 12, 7.5)
-		line(16.5, 5.5, 19.5, 9, 15.2, 10.2)
 	case "win-min":
 		line(6, 12.5, 18, 12.5)
 	case "win-max":

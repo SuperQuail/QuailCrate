@@ -71,7 +71,7 @@ func TestSettingsDrawsLocalizedText(t *testing.T) {
 }
 
 func TestSettingsPluginsPermissionDrawerVisual(t *testing.T) {
-	size := image.Pt(1040, 680)
+	size := image.Pt(1060, 700)
 	window, err := headless.NewWindow(size.X, size.Y)
 	if err != nil {
 		t.Skipf("offscreen renderer unavailable: %v", err)
@@ -86,39 +86,53 @@ func TestSettingsPluginsPermissionDrawerVisual(t *testing.T) {
 		CustomTitleBar: true,
 		Appearance:     cfg,
 		Palette:        &pal,
+		Definition: &v2.Settings{
+			Sections: []v2.SettingsSection{
+				{ID: "cards", Title: "卡片", Icon: "grid"},
+				{ID: "general", Title: "常规", Icon: "settings"},
+				{ID: "appearance", Title: "外观", Icon: "palette"},
+				{ID: "desktop", Title: "桌面", Icon: "desktop"},
+				{ID: "commands", Title: "指令", Icon: "command"},
+				{ID: "plugins", Title: "插件", Description: "管理已安装的插件与应用", Icon: "code", Cards: []v2.SettingsCard{{Type: "plugins", Title: "已安装的插件"}}},
+			},
+		},
 		Plugins: []SettingsPlugin{
 			{
-				ID: "quailcrate.desktop-groups", Name: "桌面分组",
+				ID: "quailcrate.calendar", Name: "桌面月历", Version: "0.1.0", Bundled: true,
+				Description: "在桌面查看今天的日期和每月日历。",
+				Icon: "calendar", Runtime: "lua", State: "running", Status: "运行中", Enabled: true, CanToggle: true,
+			},
+			{
+				ID: "quailcrate.desktop-groups", Name: "桌面分组", Version: "0.2.0", Bundled: true,
 				Description: "桌面快捷启动中心：支持游戏、网页、开发项目、应用与多标签分组。",
 				Icon: "folder", Runtime: "lua", State: "running", Status: "运行中", Enabled: true, CanToggle: true,
 				RequestedPermissions: []string{"paths.open", "apps.read", "apps.launch", "urls.open", "service:quailcrate.items/open"},
 				GrantedPermissions:   []string{"paths.open", "apps.read", "apps.launch", "urls.open", "service:quailcrate.items/open"},
 			},
 			{
-				ID: "quailcrate.launcher", Name: "应用快速启动",
-				Description: "查找并启动已安装的应用。",
+				ID: "quailcrate.launcher", Name: "应用快速启动", Version: "0.1.0", Bundled: true,
+				Description: "查找并打开已安装的应用。",
 				Icon: "search", Runtime: "lua", State: "running", Status: "运行中", Enabled: true, CanToggle: true,
 				RequestedPermissions: []string{"apps.read", "apps.launch"},
 				GrantedPermissions:   []string{"apps.read", "apps.launch"},
 			},
 			{
-				ID: "example.audio-player", Name: "音乐",
-				Description: "支持歌单管理、Bilibili 扫码登录与 BV/分P/收藏夹音频播放，附带桌面迷你播放器。",
-				Icon: "music", Runtime: "lua", State: "running", Status: "运行中", Enabled: true, CanToggle: true,
-				RequestedPermissions: []string{"network.http", "audio.play"},
-				GrantedPermissions:   []string{"network.http", "audio.play"},
-			},
-			{
-				ID: "quailcrate.calendar", Name: "桌面月历",
-				Description: "桌面月历与日期工具。",
-				Icon: "calendar", Runtime: "lua", State: "running", Status: "运行中", Enabled: true, CanToggle: true,
-			},
-			{
-				ID: "quailcrate.wallpaper", Name: "系统壁纸",
-				Description: "将本地图片设为 Windows 桌面壁纸。",
+				ID: "quailcrate.wallpaper", Name: "系统壁纸", Version: "0.1.0", Bundled: true,
+				Description: "将本地图片设为系统桌面壁纸。",
 				Icon: "image", Runtime: "lua", State: "running", Status: "运行中", Enabled: true, CanToggle: true,
 				RequestedPermissions: []string{"wallpaper.set"},
 				GrantedPermissions:   []string{"wallpaper.set"},
+			},
+			{
+				ID: "quailcrate.workbench", Name: "工具箱界面", Version: "1.0.0", Bundled: true,
+				Description: "提供设置页和托盘菜单。",
+				Icon: "settings", Runtime: "lua", State: "running", Status: "运行中", Enabled: true, CanToggle: true,
+			},
+			{
+				ID: "superquail.music", Name: "音乐", Version: "0.2.0", Bundled: false,
+				Description: "支持歌单管理、Bilibili 扫码登录与 BV/分P/收藏夹音频播放，附带桌面迷你播放器。",
+				Icon: "music", Runtime: "dll", State: "disabled", Status: "已停用", Enabled: false, CanToggle: true,
+				Official: true, SourceRepo: "superquail/quailcrate-music", HomepageURL: "https://github.com/superquail/quailcrate-music", CanUninstall: true,
 			},
 		},
 	}
@@ -153,8 +167,21 @@ func TestSettingsPluginsPermissionDrawerVisual(t *testing.T) {
 	}
 
 	render("plugins-collapsed.png")
-	view.pluginButtons["example.audio-player"].permToggle.Click()
+	view.pluginButtons["quailcrate.desktop-groups"].permToggle.Click()
 	render("plugins-expanded.png")
+	view.pluginButtons["quailcrate.desktop-groups"].permToggle.Click()
+
+	// Render dark theme (default preset) normal + update-available states.
+	darkCfg := theme.DefaultConfig()
+	darkPal := SettingsPaletteFromTheme(darkCfg.Resolve(theme.ComponentSettings).Palette)
+	m.Appearance = darkCfg
+	m.Palette = &darkPal
+	render("plugins-dark.png")
+
+	m.PluginInstall = SettingsPluginInstall{UpdateCount: 1}
+	m.Plugins[len(m.Plugins)-1].AvailableVersion = "0.3.0"
+	m.Plugins[len(m.Plugins)-1].CanUpdate = true
+	render("plugins-dark-update.png")
 }
 
 func TestSettingsGeneralAutostartAndUpdatesVisual(t *testing.T) {

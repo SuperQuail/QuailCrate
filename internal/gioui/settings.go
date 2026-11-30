@@ -704,24 +704,28 @@ func (f settingsFrame) content(gtx layout.Context) {
 	if h < p(550) {
 		shift = p(14)
 	}
-	f.label(gtx, image.Rect(pad, p(16)-shift, w-pad, p(62)-shift), title, 28, font.Bold, f.p.Text, layout.W)
-	subRight := w - pad
-	hasPlugins := f.page == pluginsPage && section == nil
+	isPlugins := f.page == pluginsPage && section == nil
 	if section != nil {
 		for _, card := range section.Cards {
 			if card.Type == "plugins" {
-				hasPlugins = true
+				isPlugins = true
 				break
 			}
 		}
 	}
-	if hasPlugins && w-pad*2 >= p(420) {
-		subRight = w - pad - p(114)
-		f.runningBadge(gtx, image.Rect(w-pad-p(106), p(56)-shift, w-pad, p(82)-shift))
+	headerRight := w - pad
+	if isPlugins {
+		f.handlePluginToolbarInput(gtx)
+		headerRight = f.pluginsHeaderActions(gtx, pad, shift)
 	}
-	f.label(gtx, image.Rect(pad, p(58)-shift, subRight, p(84)-shift), subtitle, 12.5, font.Normal, f.p.Secondary, layout.W)
+	f.label(gtx, image.Rect(pad, p(16)-shift, max(pad+p(60), headerRight), p(62)-shift), title, 28, font.Bold, f.p.Text, layout.W)
+	f.label(gtx, image.Rect(pad, p(58)-shift, max(pad+p(60), headerRight), p(84)-shift), subtitle, 12.5, font.Normal, f.p.Secondary, layout.W)
 	bodyTop := p(94) - shift
 	if section != nil {
+		if len(section.Cards) == 1 && section.Cards[0].Type == "plugins" {
+			settingsArea(gtx, image.Rect(0, bodyTop, w, h), f.pluginsPage)
+			return
+		}
 		settingsArea(gtx, image.Rect(0, bodyTop, w, h), func(gtx layout.Context) {
 			f.declaredCards(gtx, *section)
 		})
@@ -735,6 +739,10 @@ func (f settingsFrame) content(gtx layout.Context) {
 		settingsArea(gtx, image.Rect(0, bodyTop, w, h), f.appearance)
 		return
 	}
+	if f.page == pluginsPage {
+		settingsArea(gtx, image.Rect(0, bodyTop, w, h), f.pluginsPage)
+		return
+	}
 	settingsArea(gtx, image.Rect(pad, bodyTop, w-pad, h-p(12)), func(gtx layout.Context) {
 		switch f.page {
 		case cardsPage:
@@ -743,8 +751,6 @@ func (f settingsFrame) content(gtx layout.Context) {
 			f.desktop(gtx)
 		case commandsPage:
 			f.commands(gtx)
-		case pluginsPage:
-			f.plugins(gtx)
 		}
 	})
 }
