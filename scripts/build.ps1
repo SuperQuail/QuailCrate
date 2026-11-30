@@ -269,24 +269,31 @@ try {
     if ((Get-Item -LiteralPath $builtZip).Length -le 0) { throw 'Release ZIP is empty.' }
     if ($Installer) {
         $setup = Join-Path $dist 'QuailCrate-windows-amd64-setup.exe'
-        $builtSetup = "$stage-setup.exe"
+        $builtSetup = "$stage.exe"
         & (Join-Path $PSScriptRoot 'installer/build-installer.ps1') -Stage $stage -Output $builtSetup -Version $version
+        if ((Get-Item -LiteralPath $builtSetup).Length -le 0) { throw 'Release installer is empty.' }
+        if ($SignedRelease) {
+            $metadata = New-Item -Type Directory -Path "$stage-metadata"
+            $signingKey | & $signer release -version $version -setup $builtSetup -zip $builtZip -out $metadata.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Could not sign the release update manifest.' }
+        }
         Move-Item -LiteralPath $builtSetup -Destination $setup -Force
+        Write-Output "Installer: $setup"
     }
     Move-Item -LiteralPath $builtZip -Destination $zip -Force
-    if ($SignedRelease) {
-        $signingKey | & $signer release -version $version -portable $zip -installer $setup `
-            -manifest (Join-Path $dist 'update-manifest.json') `
-            -signature (Join-Path $dist 'update-manifest.sig')
-        if ($LASTEXITCODE -ne 0) { throw 'Could not write the signed update manifest.' }
+    foreach ($name in 'update-manifest.json', 'update-manifest.sig') {
+        $destination = Join-Path $dist $name
+        if ($SignedRelease) { Move-Item -LiteralPath (Join-Path $metadata.FullName $name) -Destination $destination -Force }
+        else { [IO.File]::Delete($destination) }
     }
     Write-Output "Stage: $stage"
     Write-Output "Release ZIP: $zip"
-    if ($Installer) { Write-Output "Installer: $setup" }
 } finally {
+    if ($null -ne $signingKey) { $env:QUAILCRATE_UPDATE_SIGNING_KEY = $signingKey }
     if ($signer) { [IO.File]::Delete($signer) }
     if ($builtZip) { [IO.File]::Delete($builtZip) }
     if ($builtSetup) { [IO.File]::Delete($builtSetup) }
+    if ($metadata) { Remove-Item -LiteralPath $metadata.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     if ($VerifyOnly) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     Pop-Location
 }
