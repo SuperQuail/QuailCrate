@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "entries": {
+    "e54c19a0d8e1f867fccacaa43d581041": {
+      "key": "e54c19a0d8e1f867fccacaa43d581041",
+      "identity": {
+        "schema_version": 1,
+        "repo": "github.com/SuperQuail/QuailCrate",
+        "tags": [
+          "v0.1.0-alpha.6"
+        ],
+        "version": "0.1.0-alpha.6",
+        "channel": "alpha",
+        "mode": "pr",
+        "fingerprint": "sha256:a4ecec139527fe984e9b54fc5d0316da88e247017ba6edbfc2fa5280496da82c",
+        "source_commit": "19619b9f73d93b7e79c1a19c78fe9423452d64f6"
+      },
+      "run_id": "20261130T115017-4500",
+      "created_at": "2026-11-30T11:50:17.6019307Z",
+      "updated_at": "2026-11-30T11:59:49.3365242Z",
+      "round": {
+        "release_enabled": true
+      },
+      "packages": {
+        "go@quailcrate": {
+          "key": {
+            "repo": "github.com/SuperQuail/QuailCrate",
+            "package": "go@quailcrate",
+            "version": "0.1.0-alpha.6",
+            "target": "go"
+          },
+          "resolver": "go",
+          "path": ".",
+          "outcome": "skipped",
+          "reason": "publish_false",
+          "run_id": "20261130T115824-3400",
+          "started_at": "0001-01-01T00:00:00Z",
+          "finished_at": "2026-11-30T11:59:30.9474501Z"
+        }
+      },
+      "steps": {
+        "assets": {
+          "status": "done",
+          "at": "2026-11-30T11:59:29.5060162Z"
+        },
+        "github-release": {
+          "status": "done",
+          "at": "2026-11-30T11:59:45.9562678Z"
+        },
+        "publish": {
+          "status": "done",
+          "at": "2026-11-30T11:59:32.3952488Z"
+        },
+        "push": {
+          "status": "done",
+          "at": "2026-11-30T11:59:37.1741187Z"
+        },
+        "sync": {
+          "status": "done",
+          "at": "2026-11-30T11:59:49.3365242Z"
+        },
+        "tag": {
+          "status": "done",
+          "at": "2026-11-30T11:59:33.9133495Z"
+        }
+      }
+    }
+  }
+}
