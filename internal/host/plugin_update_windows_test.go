@@ -87,7 +87,7 @@ func TestSeededOfficialPluginsLifecycle(t *testing.T) {
 	luaHashV1 := fmt.Sprintf("%x", sha256.Sum256(luaZipV1))
 
 	dllBytes, runnable := nativeEntryBytes(t, "official-seed-dll-v1")
-	dllManifestV1 := `{"id":"superquail.seed-native","name":"Seed Native","version":"1.0.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"seed.dll","platform":"windows/amd64","abiVersion":2}`
+	dllManifestV1 := `{"id":"superquail.seed-native","name":"Seed Native","version":"1.0.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"seed.dll","platform":"windows/amd64","abiVersion":2,"contributes":["commands","widgets","appTabs"]}`
 	dllZipV1 := buildHostTestZip(t, hostZipEntry{"manifest.json", dllManifestV1}, hostZipEntry{"seed.dll", string(dllBytes)})
 	dllHashV1 := fmt.Sprintf("%x", sha256.Sum256(dllZipV1))
 
@@ -194,8 +194,9 @@ func TestOfficialNativeInstallNoPromptAndTamperCheck(t *testing.T) {
 	m := v1.Manifest{
 		ID: id, Name: "Official Native", Version: "1.0.0", Runtime: "dll", Entry: "official.dll",
 		Platform: "windows/amd64", SchemaVersion: 2, HostAPIVersion: 2, ABIVersion: 2,
+		Contributes: []string{"commands", "widgets", "appTabs"},
 	}
-	entry, _ := nativeEntryBytes(t, "official-binary-v1")
+	entry, runnable := nativeEntryBytes(t, "official-binary-v1")
 	pkg := installFixture(t, filepath.Join(t.TempDir(), "stage"), m, entry)
 	if err := h.commitPluginInstall(plugininstall.StagedPlugin{
 		Package: pkg, Source: plugininstall.SourceSpec{URL: "https://github.com/SuperQuail/demo", Owner: "superquail", Repo: "demo"},
@@ -216,9 +217,15 @@ func TestOfficialNativeInstallNoPromptAndTamperCheck(t *testing.T) {
 	if pref, err := h.db.Preference(t.Context(), id); err != nil || !pref.Enabled {
 		t.Fatalf("official native enable failed: %+v, %v", pref, err)
 	}
+	if runnable {
+		if info := installInfo(h, id); info.State != "running" {
+			t.Fatalf("official native did not start cleanly: %+v", info)
+		}
+	}
 
-	// Replacing DLL bytes directly on disk still fails NativeDigest verification and alerts user.
-	if err := os.WriteFile(filepath.Join(h.userDir, id, "official.dll"), []byte("tampered-dll"), 0600); err != nil {
+	// Modifying native binaries on disk (adding a tampered companion DLL while running)
+	// invalidates NativeDigest, stops the worker on rescan, and alerts the user.
+	if err := os.WriteFile(filepath.Join(h.userDir, id, "tampered.dll"), []byte("tampered-dll"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	h.scan()
@@ -243,7 +250,7 @@ func TestPluginUpdateCheckAndZeroPromptBatchUpdate(t *testing.T) {
 		luaID      = "example.helper"
 	)
 	officialEntryV1, runnable := nativeEntryBytes(t, "music-v1")
-	officialManifestV1 := `{"id":"superquail.music","name":"Music","version":"0.1.0-alpha.1","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"music.dll","platform":"windows/amd64","abiVersion":2}`
+	officialManifestV1 := `{"id":"superquail.music","name":"Music","version":"0.1.0-alpha.1","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"music.dll","platform":"windows/amd64","abiVersion":2,"contributes":["commands","widgets","appTabs"]}`
 	officialZipV2 := buildHostTestZip(t,
 		hostZipEntry{"manifest.json", strings.Replace(officialManifestV1, "0.1.0-alpha.1", "0.1.0-alpha.2", 1)},
 		hostZipEntry{"music.dll", string(officialEntryV1) + "-v2"},
@@ -271,6 +278,7 @@ func TestPluginUpdateCheckAndZeroPromptBatchUpdate(t *testing.T) {
 	pkgOff1 := installFixture(t, filepath.Join(t.TempDir(), "off1"), v1.Manifest{
 		ID: officialID, Name: "Music", Version: "0.1.0-alpha.1", Runtime: "dll", Entry: "music.dll",
 		Platform: "windows/amd64", SchemaVersion: 2, HostAPIVersion: 2, ABIVersion: 2,
+		Contributes: []string{"commands", "widgets", "appTabs"},
 	}, officialEntryV1)
 	if err := h.commitPluginInstall(plugininstall.StagedPlugin{
 		Package: pkgOff1, Source: plugininstall.SourceSpec{URL: "https://github.com/SuperQuail/quailcrate-music", Owner: "superquail", Repo: "quailcrate-music"},
@@ -346,7 +354,7 @@ func TestPluginUpdateCheckAndZeroPromptBatchUpdate(t *testing.T) {
 	if h.pluginInstall.failed {
 		t.Fatalf("batch update failed: %+v", h.pluginInstall)
 	}
-	if info := installInfo(h, officialID); info.Version != "0.1.0-alpha.2" || info.CanUpdate || info.AvailableVersion != "" {
+	if info := installInfo(h, officialID); info.Version != "0.1.0-alpha.2" || info.CanUpdate || info.AvailableVersion != "" || (runnable && info.State != "running") {
 		t.Fatalf("updated official info = %+v", info)
 	}
 	if info := installInfo(h, luaID); info.Version != "1.1.0" || info.CanUpdate || info.State != "running" {
@@ -370,7 +378,7 @@ func TestBatchUpdateConsolidatesConfirmations(t *testing.T) {
 	)
 
 	// Official DLL, Third-party DLL, and Lua plugin.
-	offEntry, _ := nativeEntryBytes(t, "off-v1")
+	offEntry, runnable := nativeEntryBytes(t, "off-v1")
 	thirdEntry, _ := nativeEntryBytes(t, "third-v1")
 	luaScript := `return function(req) return {requestId=req.requestId, ok=true} end`
 
@@ -386,11 +394,13 @@ func TestBatchUpdateConsolidatesConfirmations(t *testing.T) {
 	installInitial(offID, installFixture(t, filepath.Join(t.TempDir(), "off1"), v1.Manifest{
 		ID: offID, Name: "Official", Version: "1.0.0", Runtime: "dll", Entry: "off.dll",
 		Platform: "windows/amd64", SchemaVersion: 2, HostAPIVersion: 2, ABIVersion: 2,
+		Contributes: []string{"commands", "widgets", "appTabs"},
 	}, offEntry), "SuperQuail", "off", true)
 
 	installInitial(thirdID, installFixture(t, filepath.Join(t.TempDir(), "third1"), v1.Manifest{
 		ID: thirdID, Name: "ThirdDLL", Version: "1.0.0", Runtime: "dll", Entry: "third.dll",
 		Platform: "windows/amd64", SchemaVersion: 2, HostAPIVersion: 2, ABIVersion: 2,
+		Contributes: []string{"commands", "widgets", "appTabs"},
 	}, thirdEntry), "example", "third", false)
 
 	installInitial(luaID, installFixture(t, filepath.Join(t.TempDir(), "lua1"), serviceManifest(luaID, "", ""), []byte(luaScript)),
@@ -402,13 +412,25 @@ func TestBatchUpdateConsolidatesConfirmations(t *testing.T) {
 	h.toggle(luaID, true)
 
 	offZipV2 := buildHostTestZip(t,
-		hostZipEntry{"manifest.json", `{"id":"superquail.off","name":"Official","version":"1.1.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"off.dll","platform":"windows/amd64","abiVersion":2}`},
+		hostZipEntry{"manifest.json", `{"id":"superquail.off","name":"Official","version":"1.1.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"off.dll","platform":"windows/amd64","abiVersion":2,"contributes":["commands","widgets","appTabs"]}`},
 		hostZipEntry{"off.dll", string(offEntry) + "-v2"},
 	)
 	thirdZipV2 := buildHostTestZip(t,
-		hostZipEntry{"manifest.json", `{"id":"example.third-dll","name":"ThirdDLL","version":"1.1.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"third.dll","platform":"windows/amd64","abiVersion":2}`},
+		hostZipEntry{"manifest.json", `{"id":"example.third-dll","name":"ThirdDLL","version":"1.1.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"third.dll","platform":"windows/amd64","abiVersion":2,"contributes":["commands","widgets","appTabs"]}`},
 		hostZipEntry{"third.dll", string(thirdEntry) + "-v2"},
 	)
+	if runnable {
+		offZipV2 = buildHostTestZip(t,
+			hostZipEntry{"manifest.json", `{"id":"superquail.off","name":"Official","version":"1.1.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"off.dll","platform":"windows/amd64","abiVersion":2,"contributes":["commands","widgets","appTabs"]}`},
+			hostZipEntry{"off.dll", string(offEntry)},
+			hostZipEntry{"companion.dll", "v2"},
+		)
+		thirdZipV2 = buildHostTestZip(t,
+			hostZipEntry{"manifest.json", `{"id":"example.third-dll","name":"ThirdDLL","version":"1.1.0","schemaVersion":2,"hostApiVersion":2,"runtime":"dll","entry":"third.dll","platform":"windows/amd64","abiVersion":2,"contributes":["commands","widgets","appTabs"]}`},
+			hostZipEntry{"third.dll", string(thirdEntry)},
+			hostZipEntry{"companion.dll", "v2"},
+		)
+	}
 	luaZipV2 := buildHostTestZip(t,
 		hostZipEntry{"manifest.json", `{"id":"example.lua-grants","name":"LuaGrants","version":"1.1.0","schemaVersion":2,"hostApiVersion":2,"runtime":"lua","entry":"plugin.lua","permissions":["network.http"]}`},
 		hostZipEntry{"plugin.lua", luaScript},
@@ -479,10 +501,10 @@ func TestBatchUpdateConsolidatesConfirmations(t *testing.T) {
 	if info := installInfo(h, luaID); info.Version != "1.1.0" || info.State != "running" || len(info.GrantedPermissions) != 1 || info.GrantedPermissions[0] != "network.http" {
 		t.Fatalf("approved batch update lua info = %+v", info)
 	}
-	if info := installInfo(h, thirdID); info.Version != "1.1.0" || info.CanUpdate {
+	if info := installInfo(h, thirdID); info.Version != "1.1.0" || info.CanUpdate || (runnable && info.State != "running") {
 		t.Fatalf("approved batch update third-party info = %+v", info)
 	}
-	if info := installInfo(h, offID); info.Version != "1.1.0" || info.CanUpdate {
+	if info := installInfo(h, offID); info.Version != "1.1.0" || info.CanUpdate || (runnable && info.State != "running") {
 		t.Fatalf("approved batch update official info = %+v", info)
 	}
 }
