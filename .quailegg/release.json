@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "version": "0.1.0-alpha.5",
-  "created_at": "2026-11-29T13:44:21.2285835Z",
+  "version": "0.1.0-alpha.6",
+  "created_at": "2026-11-30T11:51:51.0282063Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:1cbfd8107fc027954629dcf0e0053da285029ff81c208e9309aa461bacc08c07",
+  "fingerprint": "sha256:a4ecec139527fe984e9b54fc5d0316da88e247017ba6edbfc2fa5280496da82c",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -17,25 +17,25 @@
       "pwsh -NoProfile -File scripts/build.ps1 -VerifyOnly"
     ],
     "skipped": false,
-    "at": "2026-11-29T13:44:21.2285835Z"
+    "at": "2026-11-30T11:51:51.0282063Z"
   },
   "packages": [
     {
       "name": "go@quailcrate",
       "path": ".",
       "resolver": "go",
-      "current": "0.1.0-alpha.4",
-      "next": "0.1.0-alpha.5",
+      "current": "0.1.0-alpha.5",
+      "next": "0.1.0-alpha.6",
       "bump": "minor",
-      "tag": "v0.1.0-alpha.5",
+      "tag": "v0.1.0-alpha.6",
       "publish": false
     }
   ],
   "releases": [
     {
-      "version": "0.1.0-alpha.5",
-      "tag": "v0.1.0-alpha.5",
-      "previous_tag": "v0.1.0-alpha.4",
+      "version": "0.1.0-alpha.6",
+      "tag": "v0.1.0-alpha.6",
+      "previous_tag": "v0.1.0-alpha.5",
       "packages": [
         "go@quailcrate"
       ],
@@ -117,6 +117,21 @@
       "body": "Run the full Windows test suite before the QuailEgg-managed workflow opens a release pull request.",
       "commit": "cac2eb44a3f2708b13505491d1cae440870bcf45",
       "commit_url": "https://github.com/SuperQuail/QuailCrate/commit/cac2eb44a3f2708b13505491d1cae440870bcf45",
+      "author": "Wsrsq"
+    },
+    {
+      "file": ".changes/plugin-update-seeds.md",
+      "type": "feat",
+      "scope": "plugins",
+      "bump": "minor",
+      "packages": [
+        "go@quailcrate"
+      ],
+      "body": "Add independent GitHub plugin update checking (`ETag` caching, repository deduplication, and `Update all` with consolidated confirmation), automatic official trust for `SuperQuail` repository releases, and optional build-time `plugins/seeds.json` pre-seeded plugin packaging and startup reconciliation.",
+      "commit": "5e02cd59fc3d31802c07f6f79fb23bfb195fb47c",
+      "commit_url": "https://github.com/SuperQuail/QuailCrate/commit/5e02cd59fc3d31802c07f6f79fb23bfb195fb47c",
+      "pull_number": 16,
+      "pull_url": "https://github.com/SuperQuail/QuailCrate/pull/16",
       "author": "Wsrsq"
     },
     {
@@ -207,6 +222,7 @@
     ".changes/initial.md",
     ".changes/installer-unicode-shortcut.md",
     ".changes/managed-windows-release.md",
+    ".changes/settings-cards-gallery.md",
     ".changes/silent-auto-update.md",
     ".changes/simplify-native-badge.md",
     ".changes/windows-audio-ci.md",
