@@ -23,7 +23,31 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-windows
       - name: Build and test Windows packages
-        run: pwsh -NoProfile -File scripts/verify-windows.ps1
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          $withSeeds = $false
+          if ($env:EVENT_NAME -eq 'workflow_dispatch' -or $env:HEAD_REF -eq 'release') {
+            $withSeeds = $true
+          } elseif ($env:BASE_SHA -and $env:HEAD_SHA) {
+            $changed = & git diff --name-only "$($env:BASE_SHA)...$($env:HEAD_SHA)"
+            if ($LASTEXITCODE -eq 0 -and ($changed | Where-Object {
+              $_ -eq 'plugins/seeds.json' -or $_ -like 'scripts/*' -or $_ -like '.github/*'
+            })) {
+              $withSeeds = $true
+            }
+          }
+          if ($withSeeds) {
+            Write-Output 'Seed packaging enabled for this workflow run.'
+            & pwsh -NoProfile -File scripts/verify-windows.ps1 -WithSeeds
+          } else {
+            Write-Output 'Skipping remote seed packaging for routine code PR.'
+            & pwsh -NoProfile -File scripts/verify-windows.ps1
+          }
       - name: Upload Windows packages
         uses: actions/upload-artifact@v7
         with:

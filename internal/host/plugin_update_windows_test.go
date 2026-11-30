@@ -576,4 +576,13 @@ func TestSinglePluginUpdateRejectsIncompatibleHostVersion(t *testing.T) {
 	if !h.pluginInstall.failed || !strings.Contains(h.pluginInstall.english, "9.0.0") || installInfo(h, id).Version != "1.0.0" {
 		t.Fatalf("minHostVersion update status = %+v, info = %+v", h.pluginInstall, installInfo(h, id))
 	}
+
+	// Manual update check hitting GitHub HTTP 429 displays the concise rate-limit notice.
+	h.pluginHTTPClient = hostTLSClient(t, func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	h.checkPluginUpdates(true)
+	if !h.pluginInstall.failed || !strings.Contains(h.pluginInstall.english, "rate limit") || !strings.Contains(h.pluginInstall.chinese, "请求受限") {
+		t.Fatalf("rate-limit update banner = %+v", h.pluginInstall)
+	}
 }

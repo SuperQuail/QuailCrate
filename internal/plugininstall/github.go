@@ -165,8 +165,8 @@ func openGitHubWithHeaders(ctx context.Context, client *http.Client, address, et
 			responseURL = res.Request.URL
 		}
 		if strings.EqualFold(responseURL.Host, "api.github.com") &&
-			(res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests) &&
-			res.Header.Get("X-RateLimit-Remaining") == "0" {
+			(res.StatusCode == http.StatusTooManyRequests ||
+				(res.StatusCode == http.StatusForbidden && (res.Header.Get("X-RateLimit-Remaining") == "0" || res.Header.Get("Retry-After") != ""))) {
 			return nil, failure(ErrorRateLimit, "", githubStatus(res.StatusCode))
 		}
 		return nil, githubStatus(res.StatusCode)

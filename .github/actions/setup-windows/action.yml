@@ -1,12 +1,11 @@
 name: Set up the Windows build
-description: Install the Go toolchain and restore its dependency cache.
+description: Install the Go toolchain and restore Go and plugin seed caches.
 runs:
   using: composite
   steps:
     - name: Set the Go build environment
       shell: pwsh
       run: |
-        "GOCACHE=$(Join-Path $env:GITHUB_WORKSPACE 'build/go-cache')" >> $env:GITHUB_ENV
         'CGO_ENABLED=0' >> $env:GITHUB_ENV
     - uses: actions/setup-go@v6
       id: go
@@ -21,3 +20,10 @@ runs:
       if: steps.go.outputs.cache-hit != 'true'
       shell: pwsh
       run: go mod download
+    - name: Cache prepackaged plugin seeds
+      uses: actions/cache@v4
+      with:
+        path: build/seed-cache
+        key: seed-cache-${{ hashFiles('plugins/seeds.json') }}
+        restore-keys: |
+          seed-cache-
