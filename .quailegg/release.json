@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "version": "0.1.0-alpha.7",
-  "created_at": "2026-11-30T15:45:24.5753963Z",
+  "version": "0.1.0-alpha.6",
+  "created_at": "2026-11-30T11:51:51.0282063Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:f9e3b066dc60ffb6ef1a15ed36735530ba4872a58edce5195f3ce965af9ec288",
+  "fingerprint": "sha256:a4ecec139527fe984e9b54fc5d0316da88e247017ba6edbfc2fa5280496da82c",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -17,25 +17,25 @@
       "pwsh -NoProfile -File scripts/build.ps1 -VerifyOnly"
     ],
     "skipped": false,
-    "at": "2026-11-30T15:45:24.5753963Z"
+    "at": "2026-11-30T11:51:51.0282063Z"
   },
   "packages": [
     {
       "name": "go@quailcrate",
       "path": ".",
       "resolver": "go",
-      "current": "0.1.0-alpha.6",
-      "next": "0.1.0-alpha.7",
+      "current": "0.1.0-alpha.5",
+      "next": "0.1.0-alpha.6",
       "bump": "minor",
-      "tag": "v0.1.0-alpha.7",
+      "tag": "v0.1.0-alpha.6",
       "publish": false
     }
   ],
   "releases": [
     {
-      "version": "0.1.0-alpha.7",
-      "tag": "v0.1.0-alpha.7",
-      "previous_tag": "v0.1.0-alpha.6",
+      "version": "0.1.0-alpha.6",
+      "tag": "v0.1.0-alpha.6",
+      "previous_tag": "v0.1.0-alpha.5",
       "packages": [
         "go@quailcrate"
       ],
@@ -43,21 +43,6 @@
     }
   ],
   "changes": [
-    {
-      "file": ".changes/bump-diskstat-seed.md",
-      "type": "chore",
-      "scope": "plugins",
-      "bump": "patch",
-      "packages": [
-        "go@quailcrate"
-      ],
-      "body": "Bump pre-seeded `superquail.diskstat` plugin to `v0.2.1` and fix PowerShell 7 array/byte handling in `scripts/update-seeds.ps1`.",
-      "commit": "d042c0a0de03a10ff2246fbdb6c843126917a9d3",
-      "commit_url": "https://github.com/SuperQuail/QuailCrate/commit/d042c0a0de03a10ff2246fbdb6c843126917a9d3",
-      "pull_number": 20,
-      "pull_url": "https://github.com/SuperQuail/QuailCrate/pull/20",
-      "author": "Wsrsq"
-    },
     {
       "file": ".changes/desktop-edit-grid.md",
       "type": "feat",
@@ -150,21 +135,6 @@
       "author": "Wsrsq"
     },
     {
-      "file": ".changes/seed-ci-pipeline.md",
-      "type": "perf",
-      "scope": "build",
-      "bump": "patch",
-      "packages": [
-        "go@quailcrate"
-      ],
-      "body": "Optimize Windows CI/release seed packaging (on-demand `-WithSeeds`, `build/seed-cache` caching, single test pass on release, and `scripts/update-seeds.ps1`), delay cold-start background plugin update checks by 45 seconds, improve GitHub rate-limit notices, and add a `-seeds` development flag.",
-      "commit": "af55b309867897699b65d96f77ffb2d85d2c79cc",
-      "commit_url": "https://github.com/SuperQuail/QuailCrate/commit/af55b309867897699b65d96f77ffb2d85d2c79cc",
-      "pull_number": 18,
-      "pull_url": "https://github.com/SuperQuail/QuailCrate/pull/18",
-      "author": "Wsrsq"
-    },
-    {
       "file": ".changes/settings-cards-gallery.md",
       "type": "feat",
       "scope": "settings",
@@ -252,7 +222,6 @@
     ".changes/initial.md",
     ".changes/installer-unicode-shortcut.md",
     ".changes/managed-windows-release.md",
-    ".changes/plugin-update-seeds.md",
     ".changes/settings-cards-gallery.md",
     ".changes/silent-auto-update.md",
     ".changes/simplify-native-badge.md",
