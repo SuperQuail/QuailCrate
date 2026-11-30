@@ -478,6 +478,8 @@ CREATE TABLE installed_plugins (
 );
 INSERT INTO installed_plugins(id, source_url, repo_owner, repo_name, ref_or_tag, asset_name, installed_version, installed_at)
 VALUES('example.legacy', 'https://github.com/example/legacy', 'example', 'legacy', 'v1.0.0', 'legacy.zip', '1.0.0', 1700000000);
+INSERT INTO installed_plugins(id, source_url, repo_owner, repo_name, ref_or_tag, asset_name, installed_version, installed_at)
+VALUES('superquail.diskstat', 'https://github.com/SuperQuail/quailcrate-diskstat', 'superquail', 'quailcrate-diskstat', 'v0.2.0', 'superquail.diskstat.qcplugin.zip', '0.2.0', 1700000001);
 PRAGMA user_version = 6;`
 	if _, err := rawDB.Exec(v6Schema); err != nil {
 		rawDB.Close()
@@ -500,6 +502,16 @@ PRAGMA user_version = 6;`
 	legacy, err := db.InstalledPlugin(ctx, "example.legacy")
 	if err != nil || legacy.ID != "example.legacy" || legacy.Official || legacy.CheckETag != "" || legacy.AvailableVersion != "" {
 		t.Fatalf("migrated v6 installed plugin = %+v, err = %v", legacy, err)
+	}
+	migratedOfficial, err := db.InstalledPlugin(ctx, "superquail.diskstat")
+	if err != nil || migratedOfficial.ID != "superquail.diskstat" || !migratedOfficial.Official {
+		t.Fatalf("migrated v6 official plugin = %+v, err = %v", migratedOfficial, err)
+	}
+	if err := db.PurgePlugin(ctx, "superquail.diskstat"); err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := db.SeededPlugin(ctx, "superquail.diskstat"); err != nil || !seeded.Uninstalled {
+		t.Fatalf("purging manually installed plugin should record uninstalled=1 to prevent seed resurrection: %+v, err = %v", seeded, err)
 	}
 
 	// Guarded UpdatePluginCheck ignores stale version/source and writes matching updates.

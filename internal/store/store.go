@@ -151,6 +151,7 @@ ALTER TABLE installed_plugins ADD COLUMN available_version TEXT NOT NULL DEFAULT
 ALTER TABLE installed_plugins ADD COLUMN available_ref TEXT NOT NULL DEFAULT '';
 ALTER TABLE installed_plugins ADD COLUMN available_asset TEXT NOT NULL DEFAULT '';
 ALTER TABLE installed_plugins ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0;
+UPDATE installed_plugins SET official = 1 WHERE lower(repo_owner) = 'superquail' AND asset_name != '';
 CREATE TABLE IF NOT EXISTS seeded_plugins (
 	id TEXT PRIMARY KEY,
 	last_seeded_version TEXT NOT NULL,
@@ -523,8 +524,10 @@ func (s *Store) PurgePlugin(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE seeded_plugins SET uninstalled = 1, updated_at = ? WHERE id = ?`,
-		time.Now().Unix(), id); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO seeded_plugins(id, last_seeded_version, uninstalled, updated_at)
+		VALUES(?, '', 1, ?)
+		ON CONFLICT(id) DO UPDATE SET uninstalled = 1, updated_at = excluded.updated_at`,
+		id, time.Now().Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -102,11 +102,24 @@ try {
                         $tempZip = "$cachedZip.tmp-" + [guid]::NewGuid().ToString('N')
                         try {
                             Write-Output "Downloading seed plugin $seedId ($seedTag) from $downloadUrl"
-                            if ($PSVersionTable.PSVersion.Major -lt 6) {
-                                Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip -UseBasicParsing
-                            } else {
-                                Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip
+                            $downloaded = $false
+                            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                                try {
+                                    if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
+                                    if ($PSVersionTable.PSVersion.Major -lt 6) {
+                                        Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip -UseBasicParsing
+                                    } else {
+                                        Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip
+                                    }
+                                    $downloaded = $true
+                                    break
+                                } catch {
+                                    if ($attempt -eq 3) { throw }
+                                    Write-Warning "Seed download attempt $attempt failed for ${seedId}: $($_.Exception.Message); retrying..."
+                                    Start-Sleep -Seconds (2 * $attempt)
+                                }
                             }
+                            if (-not $downloaded) { throw "Failed to download seed plugin $seedId ($seedTag)." }
                             $actualHash = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256).Hash.ToLowerInvariant()
                             if ($actualHash -ne $seedHash) {
                                 throw "SHA-256 mismatch for seed $seedId ($seedTag): got $actualHash, expected $seedHash"

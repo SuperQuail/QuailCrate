@@ -308,7 +308,7 @@ func resolvedPluginUpdateMeta(pkg plugins.Package, meta store.InstalledPlugin) (
 		return "", false, false
 	}
 	if meta.InstalledVersion == pkg.Manifest.Version {
-		official = meta.Official
+		official = meta.Official || plugininstall.IsOfficialSource(meta.RepoOwner, meta.AssetName == "")
 	}
 	if meta.AvailableVersion != "" && update.Newer(meta.AvailableVersion, pkg.Manifest.Version) {
 		availableVersion = meta.AvailableVersion

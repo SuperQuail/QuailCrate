@@ -186,6 +186,42 @@ func TestSeededOfficialPluginsLifecycle(t *testing.T) {
 	if present {
 		t.Fatalf("uninstalled seeded plugin %q was resurrected on reconcileSeeds", luaID)
 	}
+
+	// Pre-existing manual install of same version is preserved untouched (keeps disabled state)
+	// and if uninstalled later, reconcileSeeds will not resurrect it.
+	const preID = "superquail.preinstalled"
+	preManifest := `{"id":"superquail.preinstalled","name":"Preinstalled","version":"1.0.0","schemaVersion":2,"hostApiVersion":2,"runtime":"lua","entry":"plugin.lua"}`
+	preZip := buildHostTestZip(t, hostZipEntry{"manifest.json", preManifest}, hostZipEntry{"plugin.lua", luaScriptV1})
+	preHash := fmt.Sprintf("%x", sha256.Sum256(preZip))
+	if err := os.WriteFile(filepath.Join(seedsDir, preID+".zip"), preZip, 0600); err != nil {
+		t.Fatal(err)
+	}
+	prePkg := installFixture(t, filepath.Join(t.TempDir(), "pre"), serviceManifest(preID, "", ""), []byte(luaScriptV1))
+	if err := h.commitPluginInstall(plugininstall.StagedPlugin{
+		Package: prePkg, Source: plugininstall.SourceSpec{URL: "https://github.com/SuperQuail/pre", Owner: "superquail", Repo: "pre"},
+		RefOrTag: "v1.0.0", AssetName: "pre.zip", Official: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	indexPre := fmt.Sprintf(`{"schemaVersion":1,"seeds":[{"id":%q,"repo":"SuperQuail/pre","tag":"v1.0.0","asset":"pre.zip","sha256":%q,"defaultEnabled":true}]}`, preID, preHash)
+	if err := os.WriteFile(filepath.Join(seedsDir, "index.json"), []byte(indexPre), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcileSeeds()
+	h.scan()
+	if info := installInfo(h, preID); info.Version != "1.0.0" || info.State != "disabled" || !info.Official {
+		t.Fatalf("preinstalled plugin should remain untouched and keep disabled state: %+v", info)
+	}
+	h.confirmDialog = func(_, _ string, done func(bool)) { done(true) }
+	h.UninstallPlugin(preID)
+	h.reconcileSeeds()
+	h.scan()
+	h.mu.Lock()
+	_, resurrected := h.records[preID]
+	h.mu.Unlock()
+	if resurrected {
+		t.Fatalf("uninstalled pre-existing plugin %q was resurrected by seed", preID)
+	}
 }
 
 func TestOfficialNativeInstallNoPromptAndTamperCheck(t *testing.T) {
