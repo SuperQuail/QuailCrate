@@ -4,9 +4,9 @@
     {
       "id": "superquail.diskstat",
       "repo": "SuperQuail/quailcrate-diskstat",
-      "tag": "v0.2.0",
+      "tag": "v0.2.1",
       "asset": "superquail.diskstat.qcplugin.zip",
-      "sha256": "1bdfdd2980e9896972f8c9d8a8e9106a315c3f040a8883eba1a60ca45ae0eb12",
+      "sha256": "2274bc06a8f94934d400e4e4f75e6593bd12ea197c05af9049152e3859348966",
       "defaultEnabled": true
     }
   ]

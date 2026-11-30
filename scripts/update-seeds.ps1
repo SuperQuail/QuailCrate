@@ -46,10 +46,17 @@ function Invoke-GitHubApiJson([string]$Uri) {
     if ($env:GITHUB_TOKEN) {
         $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)"
     }
-    if ($PSVersionTable.PSVersion.Major -lt 6) {
-        return Invoke-RestMethod -Uri $Uri -Headers $headers -UseBasicParsing
+    $result = if ($PSVersionTable.PSVersion.Major -lt 6) {
+        Invoke-RestMethod -Uri $Uri -Headers $headers -UseBasicParsing
+    } else {
+        Invoke-RestMethod -Uri $Uri -Headers $headers
     }
-    return Invoke-RestMethod -Uri $Uri -Headers $headers
+    # PowerShell 7's Invoke-RestMethod wraps JSON arrays without enumerating; emit items explicitly.
+    if ($result -is [System.Collections.IEnumerable] -and -not ($result -is [string])) {
+        foreach ($item in $result) { $item }
+        return
+    }
+    $result
 }
 
 function Select-SeedAsset($Assets, [string]$PreferredAsset) {
@@ -138,15 +145,17 @@ foreach ($seed in $manifest.seeds) {
     try {
         if ($hasSidecar) {
             $sidecarUrl = "$downloadUrl.sha256"
-            $rawSidecar = if ($PSVersionTable.PSVersion.Major -lt 6) {
-                (Invoke-WebRequest -Uri $sidecarUrl -UseBasicParsing).Content
+            $sidecarResp = if ($PSVersionTable.PSVersion.Major -lt 6) {
+                Invoke-WebRequest -Uri $sidecarUrl -UseBasicParsing
             } else {
-                (Invoke-WebRequest -Uri $sidecarUrl).Content
+                Invoke-WebRequest -Uri $sidecarUrl
             }
-            if ($rawSidecar -is [byte[]]) {
-                $rawSidecar = [Text.Encoding]::UTF8.GetString($rawSidecar)
+            $rawSidecar = if ($sidecarResp.Content -is [byte[]]) {
+                [Text.Encoding]::UTF8.GetString($sidecarResp.Content)
+            } else {
+                [string]$sidecarResp.Content
             }
-            $tokens = ([string]$rawSidecar).Trim() -split '\s+'
+            $tokens = $rawSidecar.Trim().TrimStart([char]0xFEFF) -split '\s+'
             if ($tokens.Count -gt 0 -and $tokens[0] -match '^[0-9A-Fa-f]{64}$') {
                 $expectedSidecarHash = $tokens[0].ToLowerInvariant()
             } else {
@@ -154,10 +163,20 @@ foreach ($seed in $manifest.seeds) {
             }
         }
 
-        if ($PSVersionTable.PSVersion.Major -lt 6) {
-            Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip -UseBasicParsing
-        } else {
-            Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
+                if ($PSVersionTable.PSVersion.Major -lt 6) {
+                    Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip -UseBasicParsing
+                } else {
+                    Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip
+                }
+                break
+            } catch {
+                if ($attempt -eq 3) { throw }
+                Write-Warning "Download attempt $attempt failed for ${seedId}: $($_.Exception.Message); retrying..."
+                Start-Sleep -Seconds (2 * $attempt)
+            }
         }
         $actualHash = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($expectedSidecarHash -and $actualHash -ne $expectedSidecarHash) {
