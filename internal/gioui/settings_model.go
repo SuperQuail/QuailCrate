@@ -39,10 +39,13 @@ type SettingsModel struct {
 }
 
 type SettingsPluginInstall struct {
-	Busy         bool
-	Uninstalling bool
-	Message      string
-	IsError      bool
+	Busy            bool
+	Uninstalling    bool
+	Updating        bool
+	CheckingUpdates bool
+	UpdateCount     int
+	Message         string
+	IsError         bool
 }
 
 // SettingsUpdate mirrors update.Snapshot plus UI-managed transient action state.
@@ -116,8 +119,9 @@ func (m *SettingsModel) hasAppsMenu() bool {
 type SettingsPlugin struct {
 	ID, Name, Description, Icon, Runtime, State, Status, Detail string
 	Version, SourceRepo, HomepageURL                            string
+	AvailableVersion                                            string
 	Enabled, CanToggle, Bundled, FullSystemAccess               bool
-	CanUninstall                                                bool
+	CanUninstall, Official, CanUpdate                           bool
 	RequestedPermissions                                        []string
 	GrantedPermissions                                          []string
 }
@@ -166,6 +170,9 @@ const (
 	InstallPluginFromGitHub SettingsActionKind = "install-plugin-from-github"
 	UninstallPlugin         SettingsActionKind = "uninstall-plugin"
 	OpenPluginHomepage      SettingsActionKind = "open-plugin-homepage"
+	CheckPluginUpdates      SettingsActionKind = "check-plugin-updates"
+	UpdatePlugin            SettingsActionKind = "update-plugin"
+	UpdateAllPlugins        SettingsActionKind = "update-all-plugins"
 	CopyDiagnostics         SettingsActionKind = "copy-diagnostics"
 	ToggleAutoUpdate        SettingsActionKind = "toggle-auto-update"
 	CheckUpdateNow          SettingsActionKind = "check-update-now"

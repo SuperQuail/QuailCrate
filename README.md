@@ -50,7 +50,7 @@ Download the latest release for **64-bit Windows 11** from [GitHub Releases](htt
 
 Music is a standalone first-party native plugin. To install a published release, enter `SuperQuail/quailcrate-music` in **Install from GitHub…**. The standalone plugin starts with its own library, settings, and widget layout. [Music plugin repository](https://github.com/SuperQuail/quailcrate-music)
 
-To upgrade or reinstall, use **Install from GitHub…** with the desired version. QuailCrate matches the package by its plugin ID and keeps plugin data, saved state, and widget layouts. Installing a lower version asks for confirmation. Review any newly requested permissions when re-enabling the plugin.
+To upgrade or check for updates, click **Check updates** in **Settings → Plugins** and use **Update** or **Update all**, or use **Install from GitHub…** with the desired version. QuailCrate matches the package by its plugin ID and keeps plugin data, saved state, and widget layouts. Official `SuperQuail` split-repository plugins can also be pre-seeded at release build time via `plugins/seeds.json` with automatic official trust while still supporting independent updates and uninstallation. Installing a lower version asks for confirmation, and newly requested permissions are presented for approval.
 
 For manual installation, click **Open plugins folder**, copy the folder containing `manifest.json` into `./data/user-plugins/`, and click **Rescan**. To remove a third-party plugin from either installation method, expand its row and choose **Uninstall**. Confirming deletes the plugin files, local data, saved state, permission grants, and widget layouts.
 

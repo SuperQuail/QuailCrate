@@ -51,8 +51,9 @@ type SettingsView struct {
 	goPluginsButton                widget.Clickable
 	winMin, winMax, winClose       widget.Clickable
 	languages                      [3]widget.Clickable
-	apply, edit, rescan, directory widget.Clickable
-	installPlugin                  widget.Clickable
+	apply, edit, rescan, directory        widget.Clickable
+	installPlugin                         widget.Clickable
+	checkPluginUpdates, updateAllPlugins  widget.Clickable
 	generalList                    widget.List
 	autostartToggle                widget.Clickable
 	autostartRetry                 widget.Clickable
@@ -100,9 +101,9 @@ type SettingsView struct {
 }
 
 type settingsPluginButtons struct {
-	toggle, copy, permToggle widget.Clickable
-	homepage, uninstall      widget.Clickable
-	revoke                   map[string]*widget.Clickable
+	toggle, copy, permToggle  widget.Clickable
+	homepage, update, uninstall widget.Clickable
+	revoke                    map[string]*widget.Clickable
 }
 
 func NewSettingsView() *SettingsView    { return &SettingsView{page: generalPage} }
@@ -554,8 +555,21 @@ func (f settingsFrame) sidebarBody(gtx layout.Context) {
 				x = (bw - p(18)) / 2
 			}
 			settingsIcon(gtx, image.Rect(x, (bh-p(18))/2, x+p(18), (bh+p(18))/2), section.Icon, c)
+			updateCount := 0
+			if section.ID == PagePlugins {
+				updateCount = f.model.PluginInstall.UpdateCount
+			}
 			if bw >= p(64) {
-				f.label(gtx, image.Rect(p(40), 0, bw-p(4), bh), title, 13.5, weight, c, layout.W)
+				titleRight := bw - p(4)
+				if updateCount > 0 {
+					badge := image.Rect(bw-p(28), (bh-p(18))/2, bw-p(8), (bh+p(18))/2)
+					settingsFill(gtx, badge, f.radius(5), f.p.Selected)
+					f.monoLabel(gtx, badge, fmt.Sprintf("%d", updateCount), 10, font.Bold, f.p.Accent, layout.Center)
+					titleRight = max(p(40), badge.Min.X-p(4))
+				}
+				f.label(gtx, image.Rect(p(40), 0, titleRight, bh), title, 13.5, weight, c, layout.W)
+			} else if updateCount > 0 {
+				settingsFill(gtx, image.Rect(x+p(15), (bh-p(18))/2-p(1), x+p(21), (bh-p(18))/2+p(5)), 3, f.p.Accent)
 			}
 		})
 		y += p(40)

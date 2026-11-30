@@ -646,6 +646,125 @@ func TestSettingsGitHubPluginActionsAndInstallStatus(t *testing.T) {
 	}
 }
 
+func TestSettingsPluginUpdatesAndOfficialBadge(t *testing.T) {
+	view := NewSettingsView()
+	view.ShowPlugins()
+	var router input.Router
+	gtx := layout.Context{
+		Ops: new(op.Ops), Source: router.Source(), Metric: unit.Metric{PxPerDp: 1.25, PxPerSp: 1.25},
+		Constraints: layout.Exact(image.Pt(620, 680)),
+	}
+	m := SettingsModel{
+		Locale: "en-US",
+		PluginInstall: SettingsPluginInstall{
+			UpdateCount: 1,
+		},
+		Plugins: []SettingsPlugin{
+			{
+				ID:               "superquail.music",
+				Name:             "Music",
+				Version:          "0.1.0-alpha.1",
+				AvailableVersion: "0.1.0-alpha.2",
+				SourceRepo:       "superquail/quailcrate-music",
+				Official:         true,
+				CanUpdate:        true,
+				CanUninstall:     true,
+			},
+			{
+				ID:           "example.counter",
+				Name:         "Counter",
+				Version:      "1.0.0",
+				SourceRepo:   "owner/counter",
+				CanUninstall: true,
+			},
+		},
+	}
+	var actions []SettingsAction
+	frame := func() []input.SemanticNode {
+		gtx.Reset()
+		gtx.Now = time.Now()
+		view.Layout(gtx, m, func(a SettingsAction) { actions = append(actions, a) })
+		router.Frame(gtx.Ops)
+		return router.AppendSemantics(nil)
+	}
+	semantics := frame()
+	for _, wantLabel := range []string{"v0.1.0-alpha.1 → v0.1.0-alpha.2", "Official", "Update all (1)"} {
+		if !slices.ContainsFunc(semantics, func(n input.SemanticNode) bool {
+			return n.Desc.Label == wantLabel || n.Desc.Description == wantLabel
+		}) {
+			t.Errorf("missing expected label %q", wantLabel)
+		}
+	}
+	// Wide viewport displays the numeric update count badge in the sidebar.
+	gtx.Constraints = layout.Exact(image.Pt(960, 680))
+	gtx.Metric = unit.Metric{PxPerDp: 1, PxPerSp: 1}
+	wideSemantics := frame()
+	if !slices.ContainsFunc(wideSemantics, func(n input.SemanticNode) bool { return n.Desc.Label == "1" }) {
+		t.Error("missing sidebar update badge \"1\" in wide layout")
+	}
+	gtx.Constraints = layout.Exact(image.Pt(620, 680))
+	gtx.Metric = unit.Metric{PxPerDp: 1.25, PxPerSp: 1.25}
+	frame()
+	view.checkPluginUpdates.Click()
+	view.updateAllPlugins.Click()
+	view.pluginButtons["superquail.music"].update.Click()
+	frame()
+	want := []SettingsAction{
+		{Kind: CheckPluginUpdates},
+		{Kind: UpdateAllPlugins},
+		{Kind: UpdatePlugin, PluginID: "superquail.music"},
+	}
+	if !slices.Equal(actions, want) {
+		t.Fatalf("plugin update actions = %+v, want %+v", actions, want)
+	}
+
+	// CheckingUpdates disables the check button and changes its label while leaving Update clickable or guarded by Busy.
+	actions = nil
+	m.PluginInstall.CheckingUpdates = true
+	semantics = frame()
+	if !slices.ContainsFunc(semantics, func(n input.SemanticNode) bool {
+		return n.Desc.Description == "Checking…" && n.Desc.Disabled
+	}) {
+		t.Error("missing disabled Checking… button")
+	}
+	view.checkPluginUpdates.Click()
+	frame()
+	if len(actions) != 0 {
+		t.Fatalf("expected no actions during CheckingUpdates, got %+v", actions)
+	}
+
+	// Busy updating disables Update, Update all, and Check updates.
+	m.PluginInstall = SettingsPluginInstall{Busy: true, Updating: true, UpdateCount: 1}
+	semantics = frame()
+	for _, desc := range []string{"Checking…", "Updating…", "Music · Update"} {
+		_ = desc
+	}
+	for _, desc := range []string{"Check updates", "Updating…", "Music · Update"} {
+		if !slices.ContainsFunc(semantics, func(n input.SemanticNode) bool { return n.Desc.Description == desc && n.Desc.Disabled }) {
+			t.Errorf("missing disabled button %q during update", desc)
+		}
+	}
+	view.checkPluginUpdates.Click()
+	view.updateAllPlugins.Click()
+	view.pluginButtons["superquail.music"].update.Click()
+	frame()
+	if len(actions) != 0 {
+		t.Fatalf("expected no actions while Busy updating, got %+v", actions)
+	}
+
+	// Chinese labels render cleanly.
+	m.Locale = "zh-CN"
+	m.PluginInstall = SettingsPluginInstall{UpdateCount: 1}
+	semantics = frame()
+	for _, wantLabel := range []string{"官方", "全部更新 (1)", "检查更新"} {
+		if !slices.ContainsFunc(semantics, func(n input.SemanticNode) bool {
+			return n.Desc.Label == wantLabel || n.Desc.Description == wantLabel
+		}) {
+			t.Errorf("missing Chinese plugin update label %q", wantLabel)
+		}
+	}
+}
+
 func TestSettingsGeneralAutostartStatesAndActions(t *testing.T) {
 	view := NewSettingsView()
 	var router input.Router

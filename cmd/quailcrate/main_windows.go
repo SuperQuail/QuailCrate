@@ -153,9 +153,12 @@ func run(dataDir, bundle string, trace bool, startup loginStartup) error {
 	}
 	logger.Info("starting QuailCrate", "bundle", bundle, "dataDir", base)
 	app := host.New(db, logger, bundle, filepath.Join(base, "user-plugins"), &catalog)
-	if !customBundle && source == nil && strings.EqualFold(filepath.Base(executable), update.AppName) {
-		if info, err := os.Stat(bundle); err == nil && info.IsDir() {
-			app.ConfigureAutostart(executable, cwd, base)
+	if !customBundle && source == nil {
+		app.ConfigureSeeds(filepath.Join(filepath.Dir(executable), "seeds"))
+		if strings.EqualFold(filepath.Base(executable), update.AppName) {
+			if info, err := os.Stat(bundle); err == nil && info.IsDir() {
+				app.ConfigureAutostart(executable, cwd, base)
+			}
 		}
 	}
 	config := update.Config{Version: releaseVersion, CacheDir: cache, Settings: db}

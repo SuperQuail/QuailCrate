@@ -541,6 +541,21 @@ func (u *UI) handleGioSettingsAction(a gioui.SettingsAction) {
 				return
 			}
 		}
+	case gioui.CheckPluginUpdates:
+		if !u.pluginInstall.Busy && !u.pluginInstall.CheckingUpdates && u.cb.CheckPluginUpdates != nil {
+			u.cb.CheckPluginUpdates()
+		}
+	case gioui.UpdatePlugin:
+		for _, plugin := range u.plugins {
+			if plugin.ID == a.PluginID && plugin.CanUpdate && !u.pluginInstall.Busy && u.cb.UpdatePlugin != nil {
+				u.cb.UpdatePlugin(plugin.ID)
+				return
+			}
+		}
+	case gioui.UpdateAllPlugins:
+		if u.pluginInstall.UpdateCount > 0 && !u.pluginInstall.Busy && u.cb.UpdateAllPlugins != nil {
+			u.cb.UpdateAllPlugins()
+		}
 	case gioui.CopyDiagnostics:
 		if err := copySettingsDiagnostics(u.dialogOwner(), a.Value); err != nil {
 			u.Message("Copy diagnostics failed", err.Error())

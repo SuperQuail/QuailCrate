@@ -93,6 +93,12 @@ func (f settingsFrame) plugins(gtx layout.Context) int {
 	if f.directory.Clicked(gtx) {
 		f.emit(SettingsAction{Kind: OpenPluginDir})
 	}
+	if f.checkPluginUpdates.Clicked(gtx) && !install.Busy && !install.CheckingUpdates {
+		f.emit(SettingsAction{Kind: CheckPluginUpdates})
+	}
+	if f.updateAllPlugins.Clicked(gtx) && install.UpdateCount > 0 && !install.Busy {
+		f.emit(SettingsAction{Kind: UpdateAllPlugins})
+	}
 	if f.installPlugin.Clicked(gtx) && !install.Busy {
 		f.emit(SettingsAction{Kind: InstallPluginFromGitHub})
 	}
@@ -123,7 +129,23 @@ func (f settingsFrame) plugins(gtx layout.Context) int {
 		bannerHeight = bannerText.Layout(ctx).Size.Y + 2*p(8)
 		banner = record.Stop()
 	}
+
+	gap := p(8)
+	rescanWidth, directoryWidth, checkWidth, installWidth := p(88), p(142), p(118), p(156)
+	showUpdateAll := install.UpdateCount > 0
+	updateAllWidth := p(128)
+	topRowWidth := rescanWidth + directoryWidth + checkWidth + 2*gap
+	bottomRowWidth := installWidth
+	if showUpdateAll {
+		bottomRowWidth += updateAllWidth + gap
+	}
+	singleRowWidth := topRowWidth + gap + bottomRowWidth
+	wrapFooter := w < singleRowWidth
+
 	head, foot := p(35), p(50)
+	if wrapFooter {
+		foot = p(88)
+	}
 	if bannerHeight > 0 {
 		foot += p(8) + bannerHeight
 	}
@@ -170,24 +192,73 @@ func (f settingsFrame) plugins(gtx layout.Context) int {
 		})
 		y += bannerHeight + p(8)
 	}
-	gap := p(8)
-	rescanWidth, directoryWidth, installWidth := p(96), p(152), p(162)
-	buttonWidth := rescanWidth + directoryWidth + installWidth
-	available := min(buttonWidth, max(0, w-2*gap))
-	if available < buttonWidth {
-		rescanWidth = available * rescanWidth / buttonWidth
-		directoryWidth = available * directoryWidth / buttonWidth
+
+	checkLabel := f.tr("检查更新", "Check updates")
+	if install.CheckingUpdates {
+		checkLabel = f.tr("检查中…", "Checking…")
 	}
-	x := w - available - 2*gap
-	f.textButton(gtx, image.Rect(x, y, x+rescanWidth, y+p(32)), &f.rescan, f.tr("重新扫描", "Rescan"), false)
-	x += rescanWidth + gap
-	f.textButton(gtx, image.Rect(x, y, x+directoryWidth, y+p(32)), &f.directory, f.tr("打开插件目录", "Open plugins folder"), false)
-	x += directoryWidth + gap
 	installLabel := f.tr("从 GitHub 安装…", "Install from GitHub…")
-	if install.Busy && !install.Uninstalling {
+	if install.Busy && !install.Uninstalling && !install.Updating {
 		installLabel = f.tr("正在安装…", "Installing…")
 	}
-	f.textButtonWithDescription(gtx, image.Rect(x, y, w, y+p(32)), &f.installPlugin, installLabel, installLabel, true, install.Busy)
+	updateAllLabel := fmt.Sprintf(f.tr("全部更新 (%d)", "Update all (%d)"), install.UpdateCount)
+	if install.Busy && install.Updating {
+		updateAllLabel = f.tr("正在更新…", "Updating…")
+	}
+
+	type footerBtn struct {
+		clk         *widget.Clickable
+		width       int
+		label, desc string
+		primary     bool
+		disabled    bool
+	}
+	row1 := []footerBtn{
+		{&f.rescan, rescanWidth, f.tr("重新扫描", "Rescan"), f.tr("重新扫描", "Rescan"), false, false},
+		{&f.directory, directoryWidth, f.tr("打开插件目录", "Open plugins folder"), f.tr("打开插件目录", "Open plugins folder"), false, false},
+		{&f.checkPluginUpdates, checkWidth, checkLabel, checkLabel, false, install.Busy || install.CheckingUpdates},
+	}
+	var row2 []footerBtn
+	if showUpdateAll {
+		row2 = append(row2, footerBtn{&f.updateAllPlugins, updateAllWidth, updateAllLabel, updateAllLabel, true, install.Busy})
+	}
+	row2 = append(row2, footerBtn{&f.installPlugin, installWidth, installLabel, installLabel, !showUpdateAll, install.Busy})
+
+	drawFooterRow := func(y int, btns []footerBtn) {
+		total := 0
+		for i, b := range btns {
+			if i > 0 {
+				total += gap
+			}
+			total += b.width
+		}
+		scaleRatio := 1.0
+		if total > w && total > 0 {
+			scaleRatio = float64(max(0, w-(len(btns)-1)*gap)) / float64(max(1, total-(len(btns)-1)*gap))
+		}
+		actualTotal := (len(btns) - 1) * gap
+		widths := make([]int, len(btns))
+		for i, b := range btns {
+			widths[i] = max(p(48), int(float64(b.width)*scaleRatio))
+			actualTotal += widths[i]
+		}
+		x := max(0, w-actualTotal)
+		for i, b := range btns {
+			right := min(w, x+widths[i])
+			if i == len(btns)-1 {
+				right = w
+			}
+			f.textButtonWithDescription(gtx, image.Rect(x, y, right, y+p(32)), b.clk, b.label, b.desc, b.primary, b.disabled)
+			x = right + gap
+		}
+	}
+
+	if !wrapFooter {
+		drawFooterRow(y, append(row1, row2...))
+	} else {
+		drawFooterRow(y, row1)
+		drawFooterRow(y+p(38), row2)
+	}
 	return min(h, tableHeight+foot)
 }
 
@@ -268,7 +339,7 @@ func (f settingsFrame) pluginDrawerHeight(gtx layout.Context, plugin SettingsPlu
 }
 
 func (p SettingsPlugin) hasMetadataRow() bool {
-	return p.SourceRepo != "" || p.HomepageURL != "" || p.CanUninstall
+	return p.SourceRepo != "" || p.HomepageURL != "" || p.CanUninstall || p.CanUpdate || p.Official
 }
 
 func (f settingsFrame) pluginHeaderHeight(gtx layout.Context, plugin SettingsPlugin) int {
@@ -511,6 +582,17 @@ func (f settingsFrame) pluginTitle(gtx layout.Context, r image.Rectangle, plugin
 	}
 	settingsArea(gtx, r, func(gtx layout.Context) {
 		versionWidth := gtx.Constraints.Max.X / 2
+		verText := "v" + plugin.Version
+		verColor := f.p.Secondary
+		if plugin.AvailableVersion != "" {
+			verText += " → v" + plugin.AvailableVersion
+			if f.model.HighContrast {
+				verColor = f.p.Text
+			} else {
+				verColor = f.p.Accent
+			}
+			versionWidth = gtx.Constraints.Max.X * 3 / 5
+		}
 		layout.W.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			row := layout.Flex{Alignment: layout.Baseline, Gap: gtx.Dp(8)}
 			return row.Layout(gtx,
@@ -522,8 +604,11 @@ func (f settingsFrame) pluginTitle(gtx layout.Context, r image.Rectangle, plugin
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, versionWidth)
-					version := material.Label(f.theme, 12, "v"+plugin.Version)
-					version.Color, version.Font.Typeface, version.MaxLines = f.p.Secondary, f.typeface(), 1
+					version := material.Label(f.theme, 12, verText)
+					version.Color, version.Font.Typeface, version.MaxLines = verColor, f.typeface(), 1
+					if plugin.AvailableVersion != "" {
+						version.Font.Weight = font.Medium
+					}
 					return version.Layout(gtx)
 				}),
 			)
@@ -534,26 +619,54 @@ func (f settingsFrame) pluginTitle(gtx layout.Context, r image.Rectangle, plugin
 func (f settingsFrame) pluginMetadataRow(gtx layout.Context, plugin SettingsPlugin, buttons *settingsPluginButtons, y int) {
 	p := gtx.Dp
 	right := gtx.Constraints.Max.X - p(16)
+	busy := f.model.PluginInstall.Busy
+	if buttons.uninstall.Clicked(gtx) && plugin.CanUninstall && !busy {
+		f.emit(SettingsAction{Kind: UninstallPlugin, PluginID: plugin.ID})
+	}
+	if buttons.update.Clicked(gtx) && plugin.CanUpdate && !busy {
+		f.emit(SettingsAction{Kind: UpdatePlugin, PluginID: plugin.ID})
+	}
+	if buttons.homepage.Clicked(gtx) && plugin.HomepageURL != "" {
+		f.emit(SettingsAction{Kind: OpenPluginHomepage, PluginID: plugin.ID})
+	}
 	if plugin.CanUninstall {
-		busy := f.model.PluginInstall.Busy
-		if buttons.uninstall.Clicked(gtx) && !busy {
-			f.emit(SettingsAction{Kind: UninstallPlugin, PluginID: plugin.ID})
-		}
 		title := f.tr("卸载", "Uninstall")
-		f.textButtonWithDescription(gtx, image.Rect(right-p(96), y, right, y+p(28)), &buttons.uninstall,
+		f.textButtonWithDescription(gtx, image.Rect(right-p(84), y, right, y+p(28)), &buttons.uninstall,
 			title, plugin.Name+" · "+title, false, busy)
-		right -= p(104)
+		right -= p(92)
+	}
+	if plugin.CanUpdate {
+		title := f.tr("更新", "Update")
+		f.textButtonWithDescription(gtx, image.Rect(right-p(76), y, right, y+p(28)), &buttons.update,
+			title, plugin.Name+" · "+title, true, busy)
+		right -= p(84)
 	}
 	if plugin.HomepageURL != "" {
-		if buttons.homepage.Clicked(gtx) {
-			f.emit(SettingsAction{Kind: OpenPluginHomepage, PluginID: plugin.ID})
-		}
-		f.textButtonWithDescription(gtx, image.Rect(right-p(105), y, right, y+p(28)), &buttons.homepage,
+		f.textButtonWithDescription(gtx, image.Rect(right-p(88), y, right, y+p(28)), &buttons.homepage,
 			f.tr("主页", "Homepage"), plugin.Name+" · "+f.tr("打开主页", "Open homepage"), false, false)
-		right -= p(113)
+		right -= p(96)
 	}
-	if plugin.SourceRepo != "" && right > p(57) {
-		f.label(gtx, image.Rect(p(57), y, right, y+p(28)), plugin.SourceRepo, 12, font.Medium, f.p.Secondary, layout.W)
+	left := p(57)
+	if plugin.Official && left < right {
+		officialLabel := f.tr("官方", "Official")
+		pillW := p(42)
+		if !strings.HasPrefix(f.model.Locale, "zh") {
+			pillW = p(56)
+		}
+		if left+pillW <= right {
+			pill := image.Rect(left, y+p(3), left+pillW, y+p(25))
+			ink := f.p.Accent
+			if f.model.HighContrast {
+				ink = f.p.OnAccent
+			}
+			settingsFill(gtx, pill, f.radius(5), f.p.Selected)
+			settingsStroke(gtx, pill, f.radius(5), 1, theme.WithAlpha(f.p.Accent, 95))
+			f.label(gtx, pill, officialLabel, 11, font.Medium, ink, layout.Center)
+			left += pillW + p(8)
+		}
+	}
+	if plugin.SourceRepo != "" && left < right {
+		f.label(gtx, image.Rect(left, y, right, y+p(28)), plugin.SourceRepo, 12, font.Medium, f.p.Secondary, layout.W)
 	}
 }
 

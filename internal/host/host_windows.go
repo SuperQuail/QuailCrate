@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -46,11 +47,19 @@ type Host struct {
 	network             *pluginio.Service
 	files               *pluginfiles.Service
 	bundledDir, userDir string
+	seedsDir            string
 	cacheDir            string
 	pluginCatalog       plugins.Catalog
 	releaseVersion      string
 	updates             hostUpdates
 	autostart           hostAutostart
+
+	pluginHTTPClient    *http.Client
+	pluginCheckEvery    time.Duration
+	pluginCheckWake     chan struct{}
+	pluginCheckCancel   context.CancelFunc
+	pluginCheckMu       sync.Mutex
+	pluginChecksumCache map[string]bool
 
 	lifecycle          sync.Mutex
 	mu                 sync.Mutex
@@ -116,6 +125,7 @@ func New(db *store.Store, logger *slog.Logger, bundledDir, userDir string, catal
 		manager: plugins.NewManager(), bundledDir: bundledDir, userDir: userDir, cacheDir: cacheDir,
 		records: make(map[string]*record), locale: "en-US",
 		dateSignal: make(chan struct{}, 1), appChanged: make(chan struct{}), tabs: make(map[string]*tabSession),
+		pluginCheckWake: make(chan struct{}, 1), pluginChecksumCache: make(map[string]bool),
 	}
 	profile := filepath.Dir(userDir)
 	h.network = pluginio.New(profile)
@@ -132,8 +142,12 @@ func New(db *store.Store, logger *slog.Logger, bundledDir, userDir string, catal
 	return h
 }
 
-func isThirdPartyNative(pkg plugins.Package) bool {
+func needsNativeTrust(pkg plugins.Package) bool {
 	return !pkg.Bundled && pkg.Manifest.Runtime == "dll"
+}
+
+func isThirdPartyNative(pkg plugins.Package, official bool) bool {
+	return !pkg.Bundled && !official && pkg.Manifest.Runtime == "dll"
 }
 
 func (h *Host) Run() error {
@@ -160,6 +174,9 @@ func (h *Host) Run() error {
 		InstallPlugin:          h.PromptInstallFromGitHub,
 		UninstallPlugin:        func(id string) { go h.UninstallPlugin(id) },
 		OpenPluginHomepage:     func(id string) { go h.openPluginHomepage(id) },
+		CheckPluginUpdates:     h.CheckPluginUpdatesNow,
+		UpdatePlugin:           func(id string) { go h.UpdatePlugin(id) },
+		UpdateAllPlugins:       func() { go h.UpdateAllPlugins() },
 		Rescan:                 func() { go h.scan() },
 		OpenPluginDir: func() {
 			go func() {
@@ -294,7 +311,9 @@ func (h *Host) start() {
 	})
 	go h.catalogLoop()
 	go h.dateLoop()
+	h.reconcileSeeds()
 	h.scan()
+	go h.pluginUpdateLoop()
 }
 
 func (h *Host) chooseLauncher(id string) {
@@ -439,17 +458,22 @@ func (h *Host) scanLocked() {
 		rec.info.Icon = pkg.Manifest.Icon
 		rec.info.Runtime = pkg.Manifest.Runtime
 		rec.info.Version = pkg.Manifest.Version
+		source := installed[id]
 		rec.info.SourceRepo = ""
-		if source := installed[id]; !pkg.Bundled && source.RepoOwner != "" && source.RepoName != "" {
+		if !pkg.Bundled && source.RepoOwner != "" && source.RepoName != "" {
 			rec.info.SourceRepo = source.RepoOwner + "/" + source.RepoName
 		}
+		availableVersion, canUpdate, official := resolvedPluginUpdateMeta(pkg, source)
+		rec.info.Official = official
+		rec.info.AvailableVersion = availableVersion
+		rec.info.CanUpdate = canUpdate
 		rec.info.HomepageURL = pkg.Manifest.Homepage
 		rec.info.CanUninstall = manageableUserPackage(pkg)
 		rec.info.Bundled = pkg.Bundled
-		rec.info.FullSystemAccess = isThirdPartyNative(pkg)
+		rec.info.FullSystemAccess = isThirdPartyNative(pkg, official)
 		active := rec.generation != 0
 		changedGrants := active && !sameGrants(rec.grants, plugins.RequestedGrants(pkg.Manifest))
-		changedBinary := active && isThirdPartyNative(pkg) && rec.pkg.NativeDigest != pkg.NativeDigest
+		changedBinary := active && needsNativeTrust(pkg) && rec.pkg.NativeDigest != pkg.NativeDigest
 		h.mu.Unlock()
 		if changedGrants || changedBinary {
 			h.disable(rec)
@@ -473,7 +497,7 @@ func (h *Host) scanLocked() {
 			if enabled {
 				grants = requested
 			}
-		} else if !sameGrants(grants, requested) && (pkg.Bundled || pkg.Manifest.Runtime == "lua" && installed[id].ID != "") {
+		} else if !sameGrants(grants, requested) && (pkg.Bundled || (installed[id].ID != "" && (pkg.Manifest.Runtime == "lua" || official))) {
 			defaults, listed := defaultPermissions[id]
 			useDefaults := pkg.Bundled && enabled && pkg.Manifest.Runtime == "lua" && listed && sameGrants(defaults, requested)
 			// An update can drop obsolete grants without changing the user's enable switch.
@@ -486,7 +510,7 @@ func (h *Host) scanLocked() {
 				}
 			}
 		}
-		if enabled && isThirdPartyNative(pkg) {
+		if enabled && needsNativeTrust(pkg) {
 			trust, err := h.db.NativeTrust(h.ctx, id)
 			if err != nil {
 				h.fail(rec, err)
@@ -639,14 +663,20 @@ func (h *Host) toggle(id string, enabled bool) {
 		h.showError("Could not read plugin permissions", err)
 		return
 	}
+	installedMeta, err := h.db.InstalledPlugin(h.ctx, id)
+	if err != nil {
+		h.showError("Could not read plugin installation metadata", err)
+		return
+	}
 	grants := preference.Grants
 	h.mu.Lock()
 	locale := h.locale
 	name := rec.pkg.Manifest.DisplayName(locale)
 	pkg := rec.pkg
 	h.mu.Unlock()
+	official := !pkg.Bundled && installedMeta.ID != "" && installedMeta.Official && installedMeta.InstalledVersion == pkg.Manifest.Version
 	requested := plugins.RequestedGrants(pkg.Manifest)
-	if enabled && isThirdPartyNative(pkg) {
+	if enabled && needsNativeTrust(pkg) {
 		entrySHA256, nativeDigest, hashErr := plugins.ComputeNativeDigest(pkg.Dir, pkg.Entry)
 		if hashErr != nil {
 			h.fail(rec, hashErr)
@@ -657,7 +687,7 @@ func (h *Host) toggle(id string, enabled bool) {
 			h.showError("Could not read native plugin trust record", trustErr)
 			return
 		}
-		if !trust.Exists || trust.SHA256 != nativeDigest || !sameGrants(grants, requested) {
+		if !trust.Exists || trust.SHA256 != nativeDigest || (!official && !sameGrants(grants, requested)) {
 			grants = slices.Clone(requested)
 			answer := make(chan bool, 1)
 			h.confirm(
@@ -678,6 +708,23 @@ func (h *Host) toggle(id string, enabled bool) {
 			}
 			if err := h.db.SetNativeTrust(h.ctx, id, nativeDigest, time.Now().Unix()); err != nil {
 				h.showError("Could not save native plugin trust record", err)
+				return
+			}
+		} else if !sameGrants(grants, requested) {
+			grants = slices.Clone(requested)
+			answer := make(chan bool, 1)
+			h.confirm(text(locale, "Enable "+name, "启用「"+name+"」"),
+				text(locale, "Confirm that you trust this plugin and allow the following permissions:\n",
+					"请确认信任此插件，并允许以下能力：\n")+formatGrantDescriptions(locale, grants), func(ok bool) { answer <- ok })
+			select {
+			case approved := <-answer:
+				if !approved {
+					h.setStatus(rec, false, "disabled", text(locale,
+						"Permission request was declined. Toggle on again to review and grant permissions.",
+						"已拒绝授权请求；重新启用时可再次查看并授予权限。"))
+					return
+				}
+			case <-h.ctx.Done():
 				return
 			}
 		}
@@ -704,7 +751,7 @@ func (h *Host) toggle(id string, enabled bool) {
 				return
 			}
 		}
-		if enabled && !pkg.Bundled && !preference.Exists && len(grants) == 0 {
+		if enabled && !pkg.Bundled && !official && !preference.Exists && len(grants) == 0 {
 			answer := make(chan bool, 1)
 			h.confirm(text(locale, "Enable "+name, "启用「"+name+"」"),
 				text(locale, "This third-party plugin does not request extra permissions.", "此第三方插件未声明额外权限。"),
@@ -960,10 +1007,14 @@ func (h *Host) publish() {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	updateCount := 0
 	for _, id := range ids {
 		rec := h.records[id]
 		info := rec.info
 		info.Status = localizedStatus(h.locale, info.State)
+		if info.CanUpdate {
+			updateCount++
+		}
 		status = append(status, info)
 		if rec.generation == 0 {
 			continue
@@ -1005,7 +1056,9 @@ func (h *Host) publish() {
 	h.ui.SetPlugins(status)
 	h.ui.SetPluginInstall(winui.PluginInstall{
 		Busy: h.pluginInstall.busy, Uninstalling: h.pluginInstall.uninstalling,
-		Message: text(h.locale, h.pluginInstall.english, h.pluginInstall.chinese), IsError: h.pluginInstall.failed,
+		Updating: h.pluginInstall.updating, CheckingUpdates: h.pluginInstall.checking,
+		UpdateCount: updateCount,
+		Message:     text(h.locale, h.pluginInstall.english, h.pluginInstall.chinese), IsError: h.pluginInstall.failed,
 	})
 	h.ui.SetCommands(commands)
 	h.ui.SetWidgetSources(h.widgetSources())

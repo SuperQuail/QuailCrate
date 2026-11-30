@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -37,6 +38,41 @@ type InstalledPlugin struct {
 	AssetName        string
 	InstalledVersion string
 	InstalledAt      int64
+	Official         bool
+	CheckETag        string
+	AvailableVersion string
+	AvailableRef     string
+	AvailableAsset   string
+	CheckedAt        int64
+}
+
+type SeededPlugin struct {
+	ID                string
+	LastSeededVersion string
+	Uninstalled       bool
+	UpdatedAt         int64
+}
+
+type InstallCommitOptions struct {
+	Fresh       bool
+	TrustDigest string
+	TrustedAt   int64
+	SetPref     bool
+	Enabled     bool
+	Grants      []string
+	SeedVersion string
+}
+
+type PluginUpdateCheck struct {
+	ID                       string
+	ExpectedInstalledVersion string
+	ExpectedSourceURL        string
+	Official                 bool
+	CheckETag                string
+	AvailableVersion         string
+	AvailableRef             string
+	AvailableAsset           string
+	CheckedAt                int64
 }
 
 type Widget struct {
@@ -97,7 +133,7 @@ CREATE TABLE IF NOT EXISTS widgets (
 CREATE TABLE IF NOT EXISTS native_plugin_trust (
 	id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, trusted_at INTEGER NOT NULL
 );`
-	const migrateV5ToV6 = `
+	const createInstalledV6 = `
 CREATE TABLE IF NOT EXISTS installed_plugins (
 	id TEXT PRIMARY KEY,
 	source_url TEXT NOT NULL,
@@ -107,8 +143,45 @@ CREATE TABLE IF NOT EXISTS installed_plugins (
 	asset_name TEXT NOT NULL DEFAULT '',
 	installed_version TEXT NOT NULL,
 	installed_at INTEGER NOT NULL
+);`
+	const migrateV6ToV7 = `
+ALTER TABLE installed_plugins ADD COLUMN official INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE installed_plugins ADD COLUMN check_etag TEXT NOT NULL DEFAULT '';
+ALTER TABLE installed_plugins ADD COLUMN available_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE installed_plugins ADD COLUMN available_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE installed_plugins ADD COLUMN available_asset TEXT NOT NULL DEFAULT '';
+ALTER TABLE installed_plugins ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS seeded_plugins (
+	id TEXT PRIMARY KEY,
+	last_seeded_version TEXT NOT NULL,
+	uninstalled INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL
 );
-PRAGMA user_version = 6;`
+PRAGMA user_version = 7;`
+	const createFreshV7 = `
+CREATE TABLE IF NOT EXISTS installed_plugins (
+	id TEXT PRIMARY KEY,
+	source_url TEXT NOT NULL,
+	repo_owner TEXT NOT NULL DEFAULT '',
+	repo_name TEXT NOT NULL DEFAULT '',
+	ref_or_tag TEXT NOT NULL DEFAULT '',
+	asset_name TEXT NOT NULL DEFAULT '',
+	installed_version TEXT NOT NULL,
+	installed_at INTEGER NOT NULL,
+	official INTEGER NOT NULL DEFAULT 0,
+	check_etag TEXT NOT NULL DEFAULT '',
+	available_version TEXT NOT NULL DEFAULT '',
+	available_ref TEXT NOT NULL DEFAULT '',
+	available_asset TEXT NOT NULL DEFAULT '',
+	checked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS seeded_plugins (
+	id TEXT PRIMARY KEY,
+	last_seeded_version TEXT NOT NULL,
+	uninstalled INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL
+);
+PRAGMA user_version = 7;`
 	if _, err := s.db.Exec("PRAGMA busy_timeout = 3000"); err != nil {
 		return err
 	}
@@ -116,10 +189,10 @@ PRAGMA user_version = 6;`
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version == 6 {
+	if version == 7 {
 		return nil
 	}
-	if version >= 1 && version <= 5 {
+	if version >= 1 && version <= 6 {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
@@ -159,7 +232,12 @@ ALTER TABLE widgets ADD COLUMN always_on_top INTEGER NOT NULL DEFAULT 0;`
 				return err
 			}
 		}
-		if _, err := tx.Exec(migrateV5ToV6); err != nil {
+		if version <= 5 {
+			if _, err := tx.Exec(createInstalledV6); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(migrateV6ToV7); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -172,7 +250,7 @@ ALTER TABLE widgets ADD COLUMN always_on_top INTEGER NOT NULL DEFAULT 0;`
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(schema + migrateV5ToV6); err != nil {
+	if _, err := tx.Exec(schema + createFreshV7); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -250,7 +328,8 @@ func (s *Store) DeleteNativeTrust(ctx context.Context, id string) error {
 	return err
 }
 
-const installedPluginColumns = `id, source_url, repo_owner, repo_name, ref_or_tag, asset_name, installed_version, installed_at`
+const installedPluginColumns = `id, source_url, repo_owner, repo_name, ref_or_tag, asset_name, installed_version, installed_at,
+	official, check_etag, available_version, available_ref, available_asset, checked_at`
 
 func (s *Store) InstalledPlugin(ctx context.Context, id string) (InstalledPlugin, error) {
 	meta, err := scanInstalledPlugin(s.db.QueryRowContext(ctx,
@@ -283,27 +362,32 @@ func (s *Store) AllInstalledPlugins(ctx context.Context) (map[string]InstalledPl
 
 func scanInstalledPlugin(row interface{ Scan(...any) error }) (InstalledPlugin, error) {
 	var meta InstalledPlugin
+	var official int
 	err := row.Scan(&meta.ID, &meta.SourceURL, &meta.RepoOwner, &meta.RepoName, &meta.RefOrTag,
-		&meta.AssetName, &meta.InstalledVersion, &meta.InstalledAt)
+		&meta.AssetName, &meta.InstalledVersion, &meta.InstalledAt,
+		&official, &meta.CheckETag, &meta.AvailableVersion, &meta.AvailableRef, &meta.AvailableAsset, &meta.CheckedAt)
+	meta.Official = official != 0
 	return meta, err
 }
 
 func (s *Store) SetInstalledPlugin(ctx context.Context, meta InstalledPlugin) error {
-	return s.setInstalledPlugin(ctx, meta, false)
+	return s.CommitInstalledPlugin(ctx, meta, InstallCommitOptions{})
 }
 
 // SetNewInstalledPlugin clears stale authorizations for a plugin whose package is absent.
 func (s *Store) SetNewInstalledPlugin(ctx context.Context, meta InstalledPlugin) error {
-	return s.setInstalledPlugin(ctx, meta, true)
+	return s.CommitInstalledPlugin(ctx, meta, InstallCommitOptions{Fresh: true})
 }
 
-func (s *Store) setInstalledPlugin(ctx context.Context, meta InstalledPlugin, fresh bool) error {
+// CommitInstalledPlugin atomically persists installed package metadata together with
+// optional trust, preference, and seed state updates.
+func (s *Store) CommitInstalledPlugin(ctx context.Context, meta InstalledPlugin, opts InstallCommitOptions) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if fresh {
+	if opts.Fresh {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM native_plugin_trust WHERE id = ?", meta.ID); err != nil {
 			return err
 		}
@@ -314,16 +398,109 @@ func (s *Store) setInstalledPlugin(ctx context.Context, meta InstalledPlugin, fr
 			return err
 		}
 	}
+	official := 0
+	if meta.Official {
+		official = 1
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO installed_plugins (`+installedPluginColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET source_url = excluded.source_url, repo_owner = excluded.repo_owner,
 			repo_name = excluded.repo_name, ref_or_tag = excluded.ref_or_tag, asset_name = excluded.asset_name,
-			installed_version = excluded.installed_version, installed_at = excluded.installed_at`,
+			installed_version = excluded.installed_version, installed_at = excluded.installed_at,
+			official = excluded.official, check_etag = excluded.check_etag,
+			available_version = excluded.available_version, available_ref = excluded.available_ref,
+			available_asset = excluded.available_asset, checked_at = excluded.checked_at`,
 		meta.ID, meta.SourceURL, meta.RepoOwner, meta.RepoName, meta.RefOrTag,
-		meta.AssetName, meta.InstalledVersion, meta.InstalledAt); err != nil {
+		meta.AssetName, meta.InstalledVersion, meta.InstalledAt,
+		official, meta.CheckETag, meta.AvailableVersion, meta.AvailableRef, meta.AvailableAsset, meta.CheckedAt); err != nil {
 		return err
 	}
+	if opts.TrustDigest != "" {
+		trustedAt := opts.TrustedAt
+		if trustedAt == 0 {
+			trustedAt = meta.InstalledAt
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO native_plugin_trust(id, sha256, trusted_at) VALUES(?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET sha256 = excluded.sha256, trusted_at = excluded.trusted_at`,
+			meta.ID, opts.TrustDigest, trustedAt); err != nil {
+			return err
+		}
+	}
+	if opts.SetPref {
+		encoded, err := json.Marshal(opts.Grants)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_preferences(id, enabled, grants) VALUES(?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, grants = excluded.grants`,
+			meta.ID, opts.Enabled, string(encoded)); err != nil {
+			return err
+		}
+	}
+	updatedAt := meta.InstalledAt
+	if updatedAt == 0 {
+		updatedAt = time.Now().Unix()
+	}
+	if opts.SeedVersion != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO seeded_plugins(id, last_seeded_version, uninstalled, updated_at)
+			VALUES(?, ?, 0, ?)
+			ON CONFLICT(id) DO UPDATE SET last_seeded_version = excluded.last_seeded_version,
+				uninstalled = 0, updated_at = excluded.updated_at`,
+			meta.ID, opts.SeedVersion, updatedAt); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE seeded_plugins SET uninstalled = 0, updated_at = ? WHERE id = ? AND uninstalled != 0`,
+			updatedAt, meta.ID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func (s *Store) UpdatePluginCheck(ctx context.Context, check PluginUpdateCheck) error {
+	official := 0
+	if check.Official {
+		official = 1
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE installed_plugins
+		SET official = ?, check_etag = ?, available_version = ?, available_ref = ?, available_asset = ?, checked_at = ?
+		WHERE id = ? AND installed_version = ? AND source_url = ?`,
+		official, check.CheckETag, check.AvailableVersion, check.AvailableRef, check.AvailableAsset, check.CheckedAt,
+		check.ID, check.ExpectedInstalledVersion, check.ExpectedSourceURL)
+	return err
+}
+
+func (s *Store) SeededPlugin(ctx context.Context, id string) (SeededPlugin, error) {
+	var item SeededPlugin
+	var uninstalled int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, last_seeded_version, uninstalled, updated_at FROM seeded_plugins WHERE id = ?`, id).
+		Scan(&item.ID, &item.LastSeededVersion, &uninstalled, &item.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SeededPlugin{}, nil
+	}
+	item.Uninstalled = uninstalled != 0
+	return item, err
+}
+
+func (s *Store) AllSeededPlugins(ctx context.Context) (map[string]SeededPlugin, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, last_seeded_version, uninstalled, updated_at FROM seeded_plugins`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]SeededPlugin)
+	for rows.Next() {
+		var item SeededPlugin
+		var uninstalled int
+		if err := rows.Scan(&item.ID, &item.LastSeededVersion, &uninstalled, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		item.Uninstalled = uninstalled != 0
+		out[item.ID] = item
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) PurgePlugin(ctx context.Context, id string) error {
@@ -345,6 +522,10 @@ func (s *Store) PurgePlugin(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, query, id); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE seeded_plugins SET uninstalled = 1, updated_at = ? WHERE id = ?`,
+		time.Now().Unix(), id); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

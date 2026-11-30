@@ -292,7 +292,7 @@ PRAGMA user_version = 5;`
 	defer db.Close()
 	ctx := context.Background()
 	var version int
-	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatalf("database version = %d, err = %v", version, err)
 	}
 	if installed, err := db.AllInstalledPlugins(ctx); err != nil || len(installed) != 0 {
@@ -443,4 +443,121 @@ func TestPurgePluginIsAtomicAndIsolated(t *testing.T) {
 	}
 	assertPresence(id, false)
 	assertPresence(other, true)
+}
+
+func TestStoreMigratesV6ToV7AndTracksSeedsAndUpdates(t *testing.T) {
+	dir := t.TempDir()
+	rawDB, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const v6Schema = `
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE plugin_preferences (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, grants TEXT NOT NULL);
+CREATE TABLE plugin_state (id TEXT PRIMARY KEY, state TEXT NOT NULL);
+CREATE TABLE native_plugin_trust (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, trusted_at INTEGER NOT NULL);
+CREATE TABLE widgets (
+	plugin TEXT NOT NULL, id TEXT NOT NULL, type TEXT NOT NULL,
+	monitor TEXT NOT NULL DEFAULT '', x INTEGER NOT NULL DEFAULT 0,
+	y INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0,
+	height INTEGER NOT NULL DEFAULT 0, placed INTEGER NOT NULL DEFAULT 0,
+	collapsed INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0,
+	always_on_top INTEGER NOT NULL DEFAULT 0, expanded_height INTEGER NOT NULL DEFAULT 0,
+	icon_size INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (plugin, id)
+);
+CREATE TABLE installed_plugins (
+	id TEXT PRIMARY KEY,
+	source_url TEXT NOT NULL,
+	repo_owner TEXT NOT NULL DEFAULT '',
+	repo_name TEXT NOT NULL DEFAULT '',
+	ref_or_tag TEXT NOT NULL DEFAULT '',
+	asset_name TEXT NOT NULL DEFAULT '',
+	installed_version TEXT NOT NULL,
+	installed_at INTEGER NOT NULL
+);
+INSERT INTO installed_plugins(id, source_url, repo_owner, repo_name, ref_or_tag, asset_name, installed_version, installed_at)
+VALUES('example.legacy', 'https://github.com/example/legacy', 'example', 'legacy', 'v1.0.0', 'legacy.zip', '1.0.0', 1700000000);
+PRAGMA user_version = 6;`
+	if _, err := rawDB.Exec(v6Schema); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	var version int
+	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
+		t.Fatalf("database version = %d, err = %v", version, err)
+	}
+	legacy, err := db.InstalledPlugin(ctx, "example.legacy")
+	if err != nil || legacy.ID != "example.legacy" || legacy.Official || legacy.CheckETag != "" || legacy.AvailableVersion != "" {
+		t.Fatalf("migrated v6 installed plugin = %+v, err = %v", legacy, err)
+	}
+
+	// Guarded UpdatePluginCheck ignores stale version/source and writes matching updates.
+	if err := db.UpdatePluginCheck(ctx, PluginUpdateCheck{
+		ID: "example.legacy", ExpectedInstalledVersion: "0.9.0", ExpectedSourceURL: legacy.SourceURL,
+		CheckETag: `"stale"`, AvailableVersion: "1.1.0", AvailableRef: "v1.1.0", AvailableAsset: "legacy.zip", CheckedAt: 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.InstalledPlugin(ctx, "example.legacy"); err != nil || got.AvailableVersion != "" || got.CheckETag != "" {
+		t.Fatalf("stale update check overwrote metadata: %+v, err = %v", got, err)
+	}
+	if err := db.UpdatePluginCheck(ctx, PluginUpdateCheck{
+		ID: "example.legacy", ExpectedInstalledVersion: "1.0.0", ExpectedSourceURL: legacy.SourceURL,
+		CheckETag: `"etag1"`, AvailableVersion: "1.2.0", AvailableRef: "v1.2.0", AvailableAsset: "legacy.zip", CheckedAt: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.InstalledPlugin(ctx, "example.legacy"); err != nil || got.AvailableVersion != "1.2.0" || got.CheckETag != `"etag1"` || got.CheckedAt != 20 {
+		t.Fatalf("update check did not persist: %+v, err = %v", got, err)
+	}
+
+	// CommitInstalledPlugin atomically writes seed, trust, preference, and clears stale update fields.
+	const seedID = "superquail.music"
+	seedMeta := InstalledPlugin{
+		ID: seedID, SourceURL: "https://github.com/SuperQuail/quailcrate-music",
+		RepoOwner: "superquail", RepoName: "quailcrate-music",
+		RefOrTag: "v0.1.0-alpha.1", AssetName: "music-windows-amd64.zip",
+		InstalledVersion: "0.1.0-alpha.1", InstalledAt: 1700000100, Official: true,
+	}
+	if err := db.CommitInstalledPlugin(ctx, seedMeta, InstallCommitOptions{
+		TrustDigest: "deadbeef", TrustedAt: 1700000100,
+		SetPref: true, Enabled: true, Grants: []string{"urls.open"},
+		SeedVersion: "0.1.0-alpha.1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.InstalledPlugin(ctx, seedID); err != nil || !got.Official || got.InstalledVersion != "0.1.0-alpha.1" {
+		t.Fatalf("seeded installed meta = %+v, err = %v", got, err)
+	}
+	if trust, err := db.NativeTrust(ctx, seedID); err != nil || !trust.Exists || trust.SHA256 != "deadbeef" {
+		t.Fatalf("seeded native trust = %+v, err = %v", trust, err)
+	}
+	if seeded, err := db.SeededPlugin(ctx, seedID); err != nil || seeded.LastSeededVersion != "0.1.0-alpha.1" || seeded.Uninstalled {
+		t.Fatalf("seeded record = %+v, err = %v", seeded, err)
+	}
+
+	// PurgePlugin marks seeded_plugins.uninstalled = 1, and reinstalling resets it to 0.
+	if err := db.PurgePlugin(ctx, seedID); err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := db.SeededPlugin(ctx, seedID); err != nil || seeded.LastSeededVersion != "0.1.0-alpha.1" || !seeded.Uninstalled {
+		t.Fatalf("purged seeded record = %+v, err = %v", seeded, err)
+	}
+	if err := db.SetNewInstalledPlugin(ctx, seedMeta); err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := db.SeededPlugin(ctx, seedID); err != nil || seeded.Uninstalled {
+		t.Fatalf("reinstalled seeded record did not clear uninstalled flag: %+v, err = %v", seeded, err)
+	}
 }

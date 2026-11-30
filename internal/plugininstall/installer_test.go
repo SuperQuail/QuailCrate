@@ -116,8 +116,8 @@ func TestStageLatestReleaseSelectsPluginAssetAndChecksHash(t *testing.T) {
 	archive := createZip(t, zipEntry{"manifest.json", luaManifest, 0}, zipEntry{"plugin.lua", "return {}", 0})
 	installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Host + req.URL.Path {
-		case "api.github.com/repos/owner/repo/releases/latest":
-			fmt.Fprint(w, `{"tag_name":"v1.0.0","assets":[{"name":"other.zip"},{"name":"probe-windows-amd64.zip"},{"name":"probe.qcplugin.zip"},{"name":"probe.qcplugin.zip.sha256"}]}`)
+		case "api.github.com/repos/owner/repo/releases":
+			fmt.Fprint(w, `[{"tag_name":"v1.0.0","assets":[{"name":"other.zip"},{"name":"probe-windows-amd64.zip"},{"name":"probe.qcplugin.zip"},{"name":"probe.qcplugin.zip.sha256"}]}]`)
 		case "github.com/owner/repo/releases/download/v1.0.0/probe.qcplugin.zip.sha256":
 			fmt.Fprintf(w, "%x  probe.qcplugin.zip\n", sha256.Sum256(archive))
 		case "github.com/owner/repo/releases/download/v1.0.0/probe.qcplugin.zip":
@@ -158,7 +158,7 @@ func TestStageGitHubSourceFallback(t *testing.T) {
 	t.Run("repository default branch", func(t *testing.T) {
 		installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
 			switch req.Host + req.URL.Path {
-			case "api.github.com/repos/owner/repo/releases/latest":
+			case "api.github.com/repos/owner/repo/releases":
 				http.NotFound(w, req)
 			case "github.com/owner/repo/archive/HEAD.zip":
 				w.Write(wrapped)
@@ -289,7 +289,7 @@ func TestStageReportsGitHubRateLimitAndAmbiguousAssets(t *testing.T) {
 	})
 	t.Run("ambiguous", func(t *testing.T) {
 		installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
-			fmt.Fprint(w, `{"tag_name":"v1","assets":[{"name":"x.zip"},{"name":"b.qcplugin.zip"},{"name":"a.qcplugin.zip"}]}`)
+			fmt.Fprint(w, `[{"tag_name":"v1","assets":[{"name":"x.zip"},{"name":"b.qcplugin.zip"},{"name":"a.qcplugin.zip"}]}]`)
 		})
 		_, err := installer.Stage(t.Context(), "owner/repo")
 		if detail := assertCode(t, err, ErrorAmbiguousAssets).Detail; detail != "a.qcplugin.zip, b.qcplugin.zip" {
@@ -302,8 +302,8 @@ func TestStageRejectsBadChecksumAndOversizedDownload(t *testing.T) {
 	t.Run("checksum mismatch", func(t *testing.T) {
 		installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
 			switch req.Host + req.URL.Path {
-			case "api.github.com/repos/owner/repo/releases/latest":
-				fmt.Fprint(w, `{"tag_name":"v1","assets":[{"name":"plugin.zip"},{"name":"plugin.zip.sha256"}]}`)
+			case "api.github.com/repos/owner/repo/releases":
+				fmt.Fprint(w, `[{"tag_name":"v1","assets":[{"name":"plugin.zip"},{"name":"plugin.zip.sha256"}]}]`)
 			case "github.com/owner/repo/releases/download/v1/plugin.zip.sha256":
 				fmt.Fprint(w, strings.Repeat("0", 64))
 			case "github.com/owner/repo/releases/download/v1/plugin.zip":
@@ -460,5 +460,256 @@ func TestCommitSwapRestoresOldPackageOnFailure(t *testing.T) {
 	checkEntry(target+".bak", "separate plugin")
 	if leftovers, err := os.ReadDir(filepath.Dir(stage)); err != nil || len(leftovers) != 0 {
 		t.Fatalf("unexpected staging leftovers %v: %v", leftovers, err)
+	}
+}
+
+func TestStageSelectsPrereleaseAndOfficialSource(t *testing.T) {
+	archive := createZip(t, zipEntry{"manifest.json", luaManifest, 0}, zipEntry{"plugin.lua", "return {}", 0})
+	t.Run("prerelease-only official repo", func(t *testing.T) {
+		installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
+			switch req.Host + req.URL.Path {
+			case "api.github.com/repos/superquail/demo/releases":
+				fmt.Fprint(w, `[
+					{"tag_name":"v0.1.0-alpha.1","prerelease":true,"assets":[{"name":"demo-windows-amd64.zip"}]},
+					{"tag_name":"v0.1.0-alpha.2","prerelease":true,"assets":[{"name":"demo-windows-amd64.zip"}]}
+				]`)
+			case "github.com/superquail/demo/releases/download/v0.1.0-alpha.2/demo-windows-amd64.zip":
+				w.Write(archive)
+			default:
+				t.Errorf("unexpected request: %s %s", req.Host, req.URL)
+				http.NotFound(w, req)
+			}
+		})
+		staged, err := installer.Stage(t.Context(), "SuperQuail/demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(staged.Cleanup)
+		if staged.RefOrTag != "v0.1.0-alpha.2" || !staged.Official {
+			t.Fatalf("staged = %+v, want v0.1.0-alpha.2 and Official=true", staged)
+		}
+	})
+	t.Run("prefers stable over newer prerelease", func(t *testing.T) {
+		installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
+			switch req.Host + req.URL.Path {
+			case "api.github.com/repos/owner/repo/releases":
+				fmt.Fprint(w, `[
+					{"tag_name":"v0.2.0-alpha.1","prerelease":true,"assets":[{"name":"p.zip"}]},
+					{"tag_name":"v0.1.0","prerelease":false,"assets":[{"name":"p.zip"}]}
+				]`)
+			case "github.com/owner/repo/releases/download/v0.1.0/p.zip":
+				w.Write(archive)
+			default:
+				t.Errorf("unexpected request: %s %s", req.Host, req.URL)
+				http.NotFound(w, req)
+			}
+		})
+		staged, err := installer.Stage(t.Context(), "owner/repo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(staged.Cleanup)
+		if staged.RefOrTag != "v0.1.0" || staged.Official {
+			t.Fatalf("staged = %+v, want v0.1.0 and Official=false", staged)
+		}
+	})
+	t.Run("empty release list falls back to HEAD", func(t *testing.T) {
+		installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
+			switch req.Host + req.URL.Path {
+			case "api.github.com/repos/owner/repo/releases":
+				fmt.Fprint(w, `[]`)
+			case "github.com/owner/repo/archive/HEAD.zip":
+				w.Write(archive)
+			default:
+				t.Errorf("unexpected request: %s %s", req.Host, req.URL)
+				http.NotFound(w, req)
+			}
+		})
+		staged, err := installer.Stage(t.Context(), "owner/repo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(staged.Cleanup)
+		if staged.RefOrTag != "HEAD" {
+			t.Fatalf("RefOrTag = %q, want HEAD", staged.RefOrTag)
+		}
+	})
+}
+
+func TestCheckUpdatesBatchAndStageUpdate(t *testing.T) {
+	var apiHits int
+	installer := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Host + req.URL.Path {
+		case "api.github.com/repos/superquail/suite/releases":
+			apiHits++
+			if req.Header.Get("If-None-Match") == `"suite-v2"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"suite-v2"`)
+			fmt.Fprint(w, `[
+				{"tag_name":"v2.0.0-alpha.1","prerelease":true,"assets":[{"name":"a.zip"},{"name":"b.zip"}]},
+				{"tag_name":"v1.2.0","prerelease":false,"assets":[{"name":"a.zip"},{"name":"b.zip"},{"name":"a.zip.sha256"}]}
+			]`)
+		case "api.github.com/repos/owner/alpha-app/releases":
+			w.Header().Set("ETag", `"alpha-2"`)
+			fmt.Fprint(w, `[
+				{"tag_name":"v0.2.0-alpha.2","prerelease":true,"assets":[{"name":"alpha.qcplugin.zip"}]}
+			]`)
+		case "raw.githubusercontent.com/owner/lua-repo/main/plugins/counter/manifest.json":
+			if req.Header.Get("If-None-Match") == `"raw-1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"raw-2"`)
+			fmt.Fprint(w, `{"id":"example.tree","version":"1.5.0","runtime":"lua"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", req.Host, req.URL)
+			http.NotFound(w, req)
+		}
+	})
+
+	sources := []InstalledSource{
+		// Option A: direct asset & tag URLs follow the repo releases; shared repo deduplicates API hit; disambiguates a.zip.
+		{
+			ID: "superquail.a", SourceURL: "https://github.com/SuperQuail/suite/releases/download/v1.0.0/a.zip",
+			RepoOwner: "superquail", RepoName: "suite", RefOrTag: "v1.0.0", AssetName: "a.zip",
+			InstalledVersion: "1.0.0", Runtime: "dll",
+		},
+		{
+			ID: "superquail.b", SourceURL: "https://github.com/SuperQuail/suite/releases/tag/v1.2.0",
+			RepoOwner: "superquail", RepoName: "suite", RefOrTag: "v1.2.0", AssetName: "b.zip",
+			InstalledVersion: "1.2.0", Runtime: "dll",
+		},
+		// Alpha channel follows newer alpha.
+		{
+			ID: "example.alpha", SourceURL: "https://github.com/owner/alpha-app",
+			RepoOwner: "owner", RepoName: "alpha-app", RefOrTag: "v0.2.0-alpha.1", AssetName: "alpha.qcplugin.zip",
+			InstalledVersion: "0.2.0-alpha.1", Runtime: "lua",
+		},
+		// Tree branch uses raw.githubusercontent.com.
+		{
+			ID: "example.tree", SourceURL: "https://github.com/owner/lua-repo/tree/main/plugins/counter",
+			RepoOwner: "owner", RepoName: "lua-repo", RefOrTag: "main",
+			InstalledVersion: "1.4.0", Runtime: "lua",
+		},
+		// Pinned 40-char commit SHA is skipped.
+		{
+			ID: "example.pinned", SourceURL: "https://github.com/owner/lua-repo/tree/0123456789abcdef0123456789abcdef01234567",
+			InstalledVersion: "1.0.0", Runtime: "lua",
+		},
+	}
+
+	results := CheckUpdatesBatch(t.Context(), installer.Client, sources)
+	if apiHits != 1 {
+		t.Fatalf("apiHits for superquail/suite = %d, want 1", apiHits)
+	}
+	if r := results["superquail.a"]; r.Err != nil || !r.Check.Trackable || !r.Check.Official ||
+		r.Check.AvailableVersion != "1.2.0" || r.Check.AvailableAsset != "a.zip" || !r.Check.HasChecksum || r.Check.ETag != `"suite-v2"` {
+		t.Fatalf("superquail.a check = %+v", r)
+	}
+	if r := results["superquail.b"]; r.Err != nil || !r.Check.Trackable || r.Check.AvailableVersion != "" {
+		t.Fatalf("superquail.b check = %+v (stable should not follow alpha)", r)
+	}
+	if r := results["example.alpha"]; r.Err != nil || r.Check.AvailableVersion != "0.2.0-alpha.2" || r.Check.Official {
+		t.Fatalf("example.alpha check = %+v", r)
+	}
+	if r := results["example.tree"]; r.Err != nil || r.Check.AvailableVersion != "1.5.0" || r.Check.ETag != `"raw-2"` {
+		t.Fatalf("example.tree check = %+v", r)
+	}
+	if r := results["example.pinned"]; r.Err != nil || r.Check.Trackable {
+		t.Fatalf("example.pinned check = %+v, want Trackable=false", r)
+	}
+
+	// Second check with matching ETags gets 304 Not Modified.
+	single := InstalledSource{
+		ID: "superquail.a", SourceURL: "https://github.com/SuperQuail/suite/releases/download/v1.0.0/a.zip",
+		InstalledVersion: "1.0.0", Runtime: "dll", CheckETag: `"suite-v2"`,
+	}
+	check304, err := CheckUpdate(t.Context(), installer.Client, single)
+	if err != nil || !check304.NotModified || !check304.Official {
+		t.Fatalf("304 check = %+v, err = %v", check304, err)
+	}
+
+	// StageUpdate downloads directly without calling /releases API and rejects mismatched plugin ID.
+	v2Zip := createZip(t,
+		zipEntry{"manifest.json", strings.Replace(luaManifest, `"1.0.0"`, `"1.2.0"`, 1), 0},
+		zipEntry{"plugin.lua", "return {v=2}", 0},
+	)
+	wrongZip := createZip(t,
+		zipEntry{"manifest.json", strings.Replace(luaManifest, "example.counter", "example.other", 1), 0},
+		zipEntry{"plugin.lua", "return {}", 0},
+	)
+	directInstaller := testInstaller(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Host + req.URL.Path {
+		case "github.com/superquail/suite/releases/download/v1.2.0/a.zip.sha256":
+			fmt.Fprintf(w, "%x  a.zip\n", sha256.Sum256(v2Zip))
+		case "github.com/superquail/suite/releases/download/v1.2.0/a.zip":
+			w.Write(v2Zip)
+		case "github.com/owner/other/releases/download/v1.2.0/wrong.zip":
+			w.Write(wrongZip)
+		default:
+			t.Errorf("StageUpdate should not call API: %s %s", req.Host, req.URL)
+			http.NotFound(w, req)
+		}
+	})
+	staged, err := directInstaller.StageUpdate(t.Context(), InstalledSource{
+		ID: "example.counter", SourceURL: "https://github.com/SuperQuail/suite", Runtime: "lua",
+	}, "v1.2.0", "a.zip", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(staged.Cleanup)
+	if staged.Package.Manifest.Version != "1.2.0" || !staged.Official || staged.Source.URL != "https://github.com/superquail/suite" {
+		t.Fatalf("staged update = %+v", staged)
+	}
+	_, err = directInstaller.StageUpdate(t.Context(), InstalledSource{
+		ID: "example.counter", SourceURL: "https://github.com/owner/other", Runtime: "lua",
+	}, "v1.2.0", "wrong.zip", false)
+	assertCode(t, err, ErrorPackage)
+}
+
+func TestSeedIndexValidationAndStageSeed(t *testing.T) {
+	seedsDir := t.TempDir()
+	cacheDir := t.TempDir()
+	seedManifest := strings.Replace(luaManifest, "example.counter", "superquail.seed-demo", 1)
+	archive := createZip(t, zipEntry{"manifest.json", seedManifest, 0}, zipEntry{"plugin.lua", "return {seed=true}", 0})
+	sum := fmt.Sprintf("%x", sha256.Sum256(archive))
+
+	if err := os.WriteFile(filepath.Join(seedsDir, "superquail.seed-demo.zip"), archive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	indexJSON := fmt.Sprintf(`{"schemaVersion":1,"seeds":[{"id":"superquail.seed-demo","repo":"SuperQuail/seed-demo","tag":"v1.0.0","asset":"seed-demo-windows-amd64.zip","sha256":%q,"defaultEnabled":true}]}`, sum)
+	if err := os.WriteFile(filepath.Join(seedsDir, "index.json"), []byte(indexJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := LoadSeedIndex(seedsDir)
+	if err != nil || len(entries) != 1 || !entries[0].DefaultEnabled {
+		t.Fatalf("LoadSeedIndex = %+v, err = %v", entries, err)
+	}
+	inst := Installer{CacheDir: cacheDir, HostVersion: "1.0.0"}
+	staged, err := inst.StageSeed(t.Context(), seedsDir, entries[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !staged.Official || staged.Package.Manifest.ID != "superquail.seed-demo" || staged.Source.Owner != "superquail" {
+		staged.Cleanup()
+		t.Fatalf("staged seed = %+v", staged)
+	}
+	staged.Cleanup()
+
+	// Tampered seed archive is rejected with ErrorChecksum.
+	badEntry := entries[0]
+	badEntry.SHA256 = strings.Repeat("0", 64)
+	_, err = inst.StageSeed(t.Context(), seedsDir, badEntry)
+	assertCode(t, err, ErrorChecksum)
+
+	// Reserved quailcrate.* seed ID is rejected.
+	if err := os.WriteFile(filepath.Join(seedsDir, "index.json"), []byte(`{"schemaVersion":1,"seeds":[{"id":"quailcrate.music","repo":"SuperQuail/m","tag":"v1.0.0","asset":"m.zip","sha256":"`+sum+`"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSeedIndex(seedsDir); err == nil {
+		t.Fatal("expected reserved quailcrate.* seed id to fail validation")
 	}
 }

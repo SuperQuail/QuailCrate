@@ -58,6 +58,12 @@ func ValidVersion(text string) bool {
 	return valid
 }
 
+// IsPrerelease reports whether text is a valid Semantic Version with a prerelease tag.
+func IsPrerelease(text string) bool {
+	v, valid := parseVersion(text)
+	return valid && len(v.prerelease) > 0
+}
+
 // Newer compares valid Semantic Versions without considering build metadata.
 func Newer(candidate, current string) bool {
 	a, validA := parseVersion(candidate)
